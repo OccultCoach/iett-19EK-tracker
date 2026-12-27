@@ -17,15 +17,37 @@ import requests
 KNOWN_STOPS = {
     "210231": {
         "name": "ATAŞEHİR İLÇE MİLLİ EĞİTİM MÜDÜRLÜĞÜ",
+        "short_name": "Ataşehir İlçe MEM",
         "direction": "Ataşehir",
         "lat": 40.9830794,
         "lon": 29.1146092,
         "routes": ["10", "10A", "19T", "KM46"],
+        "badge": "🟨",
+        "stop_order": 28,
+        "cooldown_min": 0,
+        "sequential_checkpoints": True,
         "checkpoints": [
             {"id": "cp_24", "code": "206061", "name": "Taçspor", "order": 24, "headline": "19T-1 ayrıldı, doğrudan geliyor!", "eta_word": "dk kaldı"},
             {"id": "cp_25", "code": "210241", "name": "Vakıf", "order": 25, "headline": "19T-1 ilerliyor (3 durak kaldı).", "eta_word": "dk kaldı"},
             {"id": "cp_26", "code": "213571", "name": "Dilek Sabancı Caddesi", "order": 26, "headline": "2 durak ötede, çok yaklaştı.", "eta_word": "dk"},
             {"id": "cp_27", "code": "213861", "name": "Dilek Sabancı MTAL", "order": 27, "headline": "1 durak kaldı, hazırlan!", "eta_word": "dk"},
+        ],
+    },
+    "205712": {
+        "name": "VEDAT GÜNYOL CADDESİ - LÖSEV",
+        "short_name": "LÖSEV",
+        "direction": "Ataşehir",
+        "lat": 40.9885,
+        "lon": 29.1095,
+        "routes": ["19EK"],
+        "badge": "🟦",
+        "stop_order": 55,
+        "cooldown_min": 3,
+        "sequential_checkpoints": False,
+        "checkpoints": [
+            {"id": "cp_10_left", "code": "211451", "name": "Uydukent", "order": 45, "headline": "19EK 10 durak ötede.", "eta_word": "dk kaldı"},
+            {"id": "cp_5_left", "code": "205762", "name": "Ataşehir Plazalar", "order": 50, "headline": "19EK 5 durak ötede.", "eta_word": "dk kaldı"},
+            {"id": "cp_2_left", "code": "205732", "name": "Mustafa Kanat Camii", "order": 53, "headline": "19EK 2 durak ötede, çok yaklaştı.", "eta_word": "dk"},
         ],
     },
     "213861": {
@@ -602,14 +624,24 @@ def format_vehicle_alert(r: dict, stop_code: str, stop_label: str, event_label: 
 
 
 class WebAlertTracker:
-    """Sıralı durak kontrol noktalarıyla (7 -> 15 -> 20 -> 26 -> 28) bildirim üretir."""
+    """Durak kontrol noktalarıyla bildirim üretir; cooldown_min > 0 ise birden fazla aracı destekler."""
 
     CLOSE_PASS_THRESHOLD_MIN = 4
 
-    def __init__(self, thresholds_min: tuple[int, ...] = (10, 5)):
+    def __init__(
+        self,
+        thresholds_min: tuple[int, ...] = (10, 5),
+        cooldown_min: int = 0,
+        badge: str = "🟨",
+        stop_order: Optional[int] = None,
+    ):
         self.thresholds_min = tuple(sorted(thresholds_min, reverse=True))
+        self.cooldown_min = max(0, int(cooldown_min))
+        self.badge = badge
+        self.stop_order = stop_order
         self.current_day: Optional[str] = None
         self.sent_events: set[str] = set()
+        self.last_sent_at: dict[str, datetime] = {}
         self.last_min_eta: Optional[int] = None
         self.saw_bus_close: bool = False
         self.saw_cp_close: dict[str, bool] = {}
@@ -619,9 +651,22 @@ class WebAlertTracker:
         if self.current_day != day_key:
             self.current_day = day_key
             self.sent_events.clear()
+            self.last_sent_at.clear()
             self.last_min_eta = None
             self.saw_bus_close = False
             self.saw_cp_close.clear()
+
+    def _can_send(self, event_id: str, now: datetime) -> bool:
+        if self.cooldown_min == 0:
+            return event_id not in self.sent_events
+        last_dt = self.last_sent_at.get(event_id)
+        if last_dt is None:
+            return True
+        return (now - last_dt) >= timedelta(minutes=self.cooldown_min)
+
+    def _mark_sent(self, event_id: str, now: datetime) -> None:
+        self.sent_events.add(event_id)
+        self.last_sent_at[event_id] = now
 
     def check_checkpoint(
         self,
@@ -636,7 +681,9 @@ class WebAlertTracker:
         """Tek bir durak kontrol noktasında (<= 1 dk veya <= 4 dk -> silindi) bildirim üretir."""
         self._reset_if_new_day(now)
         cp_id = cp["id"]
-        if not data_valid or cp_id in self.sent_events or "passed" in self.sent_events:
+        if not data_valid or not self._can_send(cp_id, now):
+            return None
+        if self.cooldown_min == 0 and "passed" in self.sent_events:
             return None
 
         eta_word = cp.get("eta_word", "dk")
@@ -644,14 +691,15 @@ class WebAlertTracker:
         prev_close = self.saw_cp_close.get(cp_id, False)
 
         def _make_msg(note: str) -> str:
-            self.sent_events.add(cp_id)
+            self._mark_sent(cp_id, now)
+            self.saw_cp_close[cp_id] = False
             headline = cp["headline"].replace("19T-1", display_route)
             if cp_id == "cp_24":
                 depart_est = (now - timedelta(minutes=26)).strftime("%H:%M")
                 headline = f"{display_route} Taçspor'da! (~{depart_est} kalkışı)"
             durak_durum = "durağında" if note == "durakta" else "durağından az önce geçti"
             return (
-                f"🚌 {headline}\n"
+                f"{self.badge} {headline}\n"
                 f"📍 {cp['order']}. durak: {cp['name']} {durak_durum}{eta_suffix}"
             )
 
@@ -686,8 +734,24 @@ class WebAlertTracker:
         messages: list[str] = []
 
         if not data_valid:
-            # Sunucu 'Bu bilgi şu anda alınamıyor' dediğinde yanlış 'geçti' mesajı atma
             return messages
+
+        order_prefix = f"{self.stop_order}. durak: " if self.stop_order else ""
+
+        def _make_passed_msg() -> str:
+            self._mark_sent("passed", now)
+            self.saw_bus_close = False
+            if self.stop_order == 55:
+                return (
+                    f"{self.badge} {display_route} {stop_name_short} durağından geçti.\n"
+                    f"⏰ Listeden silindi\n"
+                    f"📍 {order_prefix}{stop_name_short} durağı"
+                )
+            return (
+                f"{self.badge} {display_route} senin durağından geçti.\n"
+                f"⏰ Listeden silindi\n"
+                f"📍 {order_prefix}{stop_name_short} durağı"
+            )
 
         if filtered:
             etas = []
@@ -697,14 +761,8 @@ class WebAlertTracker:
             etas.sort(key=lambda x: x[0])
             closest_min, _, closest_item = etas[0]
 
-            if self.saw_bus_close and closest_min > 10 and "passed" not in self.sent_events:
-                self.sent_events.add("passed")
-                self.saw_bus_close = False
-                messages.append(
-                    f"🚌 {display_route} senin durağından geçti.\n"
-                    f"⏰ Listeden silindi\n"
-                    f"📍 28. durak: {stop_name_short} durağı"
-                )
+            if self.saw_bus_close and closest_min > 10 and self._can_send("passed", now):
+                messages.append(_make_passed_msg())
                 return messages
 
             if closest_min <= self.CLOSE_PASS_THRESHOLD_MIN:
@@ -714,20 +772,14 @@ class WebAlertTracker:
             if emit_eta_alerts:
                 for thr in self.thresholds_min:
                     tag = f"eta_{thr}"
-                    if closest_min <= thr and tag not in self.sent_events:
-                        self.sent_events.add(tag)
+                    if closest_min <= thr and self._can_send(tag, now):
+                        self._mark_sent(tag, now)
                         messages.append(format_web_arrival_message(closest_item, stop_name_short, display_route))
                         break
         else:
             self.last_min_eta = None
-            if self.saw_bus_close and "passed" not in self.sent_events:
-                self.sent_events.add("passed")
-                self.saw_bus_close = False
-                messages.append(
-                    f"🚌 {display_route} senin durağından geçti.\n"
-                    f"⏰ Listeden silindi\n"
-                    f"📍 28. durak: {stop_name_short} durağı"
-                )
+            if self.saw_bus_close and self._can_send("passed", now):
+                messages.append(_make_passed_msg())
 
         return messages
 
@@ -868,7 +920,7 @@ def run_self_test() -> int:
     assert parse_chat_ids(["123", 456]) == ["123", "456"]
 
     # WebAlertTracker checkpoint + hedef durak geçiş testi (24 -> 25 -> 26 -> 27 -> 28, sadece -1)
-    wt = WebAlertTracker()
+    wt = WebAlertTracker(badge="🟨", stop_order=28, cooldown_min=0)
     day = datetime(2026, 12, 25, 7, 30)
     cps = KNOWN_STOPS["210231"]["checkpoints"]
     cp24, cp25, cp26, cp27 = cps[0], cps[1], cps[2], cps[3]
@@ -876,7 +928,7 @@ def run_self_test() -> int:
     # 24. durak (Taçspor): 1 dk -> ilk bildirim + tahmini kalkış saati
     assert wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 3 dk"}], "Ataşehir İlçe MEM", 6, day, True) is None
     m24 = wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 1 dk"}], "Ataşehir İlçe MEM", 5, day, True)
-    assert m24 and "Taçspor'da!" in m24 and "~07:04 kalkışı" in m24 and "~5 dk kaldı" in m24
+    assert m24 and m24.startswith("🟨") and "Taçspor'da!" in m24 and "~07:04 kalkışı" in m24 and "~5 dk kaldı" in m24
     assert wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 1 dk"}], "Ataşehir İlçe MEM", 5, day, True) is None
 
     # 25. durak (Vakıf): 4 dk -> listeden doğrudan silindi -> 3 durak kaldı
@@ -896,7 +948,21 @@ def run_self_test() -> int:
     assert wt.collect_alerts([{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 3 dk"}], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False) == []
     assert wt.collect_alerts([], "Ataşehir İlçe MEM", day, False, emit_eta_alerts=False) == []
     passed_msgs = wt.collect_alerts([], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False)
-    assert len(passed_msgs) == 1 and "senin durağından geçti." in passed_msgs[0]
+    assert len(passed_msgs) == 1 and passed_msgs[0].startswith("🟨") and "senin durağından geçti." in passed_msgs[0]
+
+    # 19EK (LÖSEV, 205712) + 3 dk cooldown ile çift otobüs testi
+    wt_ek = WebAlertTracker(badge="🟦", stop_order=55, cooldown_min=3)
+    cp_ek10 = KNOWN_STOPS["205712"]["checkpoints"][0]
+    ek1 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:20) 1 dk"}], "LÖSEV", 12, day, True, display_route="19EK")
+    assert ek1 and ek1.startswith("🟦") and "10 durak ötede" in ek1 and "Uydukent" in ek1
+    # 1 dk sonra spam yapmamalı
+    assert wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:21) 1 dk"}], "LÖSEV", 12, day + timedelta(minutes=1), True, display_route="19EK") is None
+    # 4 dk sonra 2. 19EK otobüsü gelince tekrar bildirmeli
+    ek2 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:24) 1 dk"}], "LÖSEV", 12, day + timedelta(minutes=4), True, display_route="19EK")
+    assert ek2 and ek2.startswith("🟦") and "10 durak ötede" in ek2
+    assert wt_ek.collect_alerts([{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:30) 2 dk"}], "LÖSEV", day + timedelta(minutes=8), True, display_route="19EK", emit_eta_alerts=False) == []
+    ek_pass = wt_ek.collect_alerts([], "LÖSEV", day + timedelta(minutes=9), True, display_route="19EK", emit_eta_alerts=False)
+    assert len(ek_pass) == 1 and ek_pass[0].startswith("🟦") and "LÖSEV durağından geçti." in ek_pass[0]
 
     print("SELF-TEST PASS (210231, Türkçe normalizasyon, Pazar/pencere kontrolü, web parser, ETA ve Telegram eşikleri doğrulandı)")
     print_soap_results(r2, DEFAULT_ROUTES, "SIM-07:10:25")
@@ -1041,9 +1107,20 @@ def main() -> int:
     print(f"Telegram         | {'Açık' if args.notify_telegram else 'Kapalı'}")
     print("-" * 92)
 
+    stop_cfg = KNOWN_STOPS.get(stop_code, {})
+    stop_badge = stop_cfg.get("badge", "🟨")
+    stop_short_name = stop_cfg.get("short_name", stop_cfg.get("name", stop_label).title())
+    stop_order = stop_cfg.get("stop_order")
+    stop_cooldown = int(stop_cfg.get("cooldown_min", 0))
+    sequential_checkpoints = bool(stop_cfg.get("sequential_checkpoints", True))
+
     vehicle_states: dict[str, dict] = {}
     alert_tracker = AlertTracker()
-    web_alert_tracker = WebAlertTracker()
+    web_alert_tracker = WebAlertTracker(
+        cooldown_min=stop_cooldown,
+        badge=stop_badge,
+        stop_order=stop_order,
+    )
     health_day: Optional[str] = None
     saw_valid_web_data = False
     sent_health_alert = False
@@ -1112,23 +1189,21 @@ def main() -> int:
                     and now.time() >= health_alert_time
                 ):
                     sent_health_alert = True
-                    short_stop = KNOWN_STOPS.get(stop_code, {}).get("name", stop_label).title()
                     send_telegram_message(
-                        f"⚠️ İETT servisinden şu an bilgi alınamıyor.\n"
+                        f"{stop_badge} İETT servisinden şu an bilgi alınamıyor.\n"
                         f"⏰ Saat {now.strftime('%H:%M')} oldu ama canlı durak verisi gelmedi.\n"
-                        f"📍 {short_stop} durağı",
+                        f"📍 {stop_short_name} durağı",
                         tg_token,
                         tg_chat_id,
                     )
                 if args.notify_telegram and tg_token and tg_chat_id:
-                    short_stop = KNOWN_STOPS.get(stop_code, {}).get("name", stop_label).title()
                     display_route = "19T-1" if "19T-1" in routes else (routes[0] if routes else "19T")
-                    checkpoints = KNOWN_STOPS.get(stop_code, {}).get("checkpoints", [])
+                    checkpoints = stop_cfg.get("checkpoints", [])
 
-                    # Önce hedef durak (28. durak) geçiş/gitti kontrolü
+                    # Önce hedef durak geçiş/gitti kontrolü
                     for msg in web_alert_tracker.collect_alerts(
                         filtered,
-                        short_stop,
+                        stop_short_name,
                         now,
                         data_valid=web_ok,
                         display_route=display_route,
@@ -1136,10 +1211,10 @@ def main() -> int:
                     ):
                         send_telegram_message(msg, tg_token, tg_chat_id)
 
-                    # Sıralı kontrol noktaları (7 -> 15 -> 20 -> 26)
-                    if checkpoints and "passed" not in web_alert_tracker.sent_events:
+                    # Durak kontrol noktaları (19T-1 sıralı; 19EK tümü eşzamanlı + 3 dk cooldown)
+                    if checkpoints and (stop_cooldown > 0 or "passed" not in web_alert_tracker.sent_events):
                         for cp in checkpoints:
-                            if cp["id"] in web_alert_tracker.sent_events:
+                            if stop_cooldown == 0 and cp["id"] in web_alert_tracker.sent_events:
                                 continue
                             try:
                                 cp_unavail, cp_arrivals = fetch_web_station_info(cp["code"], retries=2)
@@ -1148,7 +1223,7 @@ def main() -> int:
                                 cp_msg = web_alert_tracker.check_checkpoint(
                                     cp,
                                     cp_filtered,
-                                    "Ataşehir İlçe MEM" if stop_code == "210231" else short_stop,
+                                    stop_short_name,
                                     web_alert_tracker.last_min_eta,
                                     now,
                                     data_valid=cp_valid,
@@ -1156,11 +1231,12 @@ def main() -> int:
                                 )
                                 if cp_msg:
                                     send_telegram_message(cp_msg, tg_token, tg_chat_id)
-                                # Sıradaki ilk henüz geçilmemiş durağı öncelikli kontrol et (gereksiz istek yapma)
-                                break
+                                if sequential_checkpoints:
+                                    break
                             except Exception as cp_err:
                                 print(f"[{now_str}] Kontrol noktası ({cp['name']}) hatası: {cp_err}")
-                                break
+                                if sequential_checkpoints:
+                                    break
                 if args.once and unavailable_msg and not arrivals:
                     return 2
             except Exception as web_err:
