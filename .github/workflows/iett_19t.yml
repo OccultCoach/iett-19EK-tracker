@@ -1,4 +1,4 @@
-name: IETT 19T-1 Sabah Takip
+name: IETT 19EK Sabah Takip
 
 on:
   workflow_dispatch:
@@ -20,35 +20,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  track_19t1:
-    name: 19T-1 (Atasehir Ilce MEM)
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-
-    steps:
-      - name: Kodu indir
-        uses: actions/checkout@v4
-
-      - name: Python 3.13 kur
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Bagimliliklari kur
-        run: pip install requests
-
-      - name: 19T-1 Takibi
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TZ: Europe/Istanbul
-        run: |
-          if [ "${{ inputs.mode }}" = "track" ]; then
-            python iett_eta_tracker.py --stop 210231 --routes 19T-1 --source web --skip-stop-api --window 07:10-07:55 --weekdays-only --health-alert-at 07:20 --notify-telegram --interval 12
-          else
-            python iett_eta_tracker.py --stop 210231 --routes 19T-1 --source web --skip-stop-api --notify-telegram --once
-          fi
-
   track_19ek:
     name: 19EK (LOSEV)
     runs-on: ubuntu-latest
