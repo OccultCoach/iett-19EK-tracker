@@ -1342,10 +1342,11 @@ def main() -> int:
                         alert_key = alert_t.strftime("%H:%M")
                         if alert_key not in sent_health_alerts and now.time() >= alert_t:
                             sent_health_alerts.add(alert_key)
+                            order_suffix = f" ({stop_order}. durak)" if stop_order else ""
                             send_telegram_message(
-                                f"{stop_badge} İETT servisinden şu an bilgi alınamıyor.\n"
-                                f"⏰ Saat {now.strftime('%H:%M')} oldu ama canlı durak verisi gelmedi.\n"
-                                f"📍 {stop_short_name} durağı",
+                                f"{stop_badge} İETT servisinden şu an veri alınamıyor.\n"
+                                f"⏰ Saat {now.strftime('%H:%M')} oldu; takip devam ediyor, veri alınır alınmaz bildirimler gönderilecektir.\n"
+                                f"📍 {stop_short_name}{order_suffix}",
                                 tg_token,
                                 tg_chat_id,
                             )
