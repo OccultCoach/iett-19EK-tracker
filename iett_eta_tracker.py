@@ -493,7 +493,13 @@ def load_telegram_credentials(config_path: Optional[Path] = None) -> tuple[str, 
     return token, chat_id
 
 
-def send_telegram_message(text: str, token: str, chat_id: str, timeout: int = 15) -> bool:
+def send_telegram_message(
+    text: str,
+    token: str,
+    chat_id: str,
+    timeout: int = 15,
+    parse_mode: Optional[str] = None,
+) -> bool:
     """Telegram Bot API ile bir veya birden fazla chat_id'ye mesaj gönderir."""
     chat_ids = parse_chat_ids(chat_id)
     if not token or not chat_ids:
@@ -503,16 +509,15 @@ def send_telegram_message(text: str, token: str, chat_id: str, timeout: int = 15
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     any_ok = False
     for cid in chat_ids:
+        payload = {
+            "chat_id": cid,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         try:
-            resp = requests.post(
-                url,
-                json={
-                    "chat_id": cid,
-                    "text": text,
-                    "disable_web_page_preview": True,
-                },
-                timeout=timeout,
-            )
+            resp = requests.post(url, json=payload, timeout=timeout)
             if resp.status_code != 200:
                 print(f"[Uyarı] Telegram API hatası (chat_id={cid}, HTTP {resp.status_code}): {resp.text[:200]}")
             else:
@@ -759,21 +764,26 @@ class WebAlertTracker:
         matched_bus = self._match_target_bus(min_req) if min_req > 0 else (self.current_target_buses[0] if self.current_target_buses else None)
         bus_tag = self._format_bus_tag(display_route, matched_bus)
         eta_word = cp.get("eta_word", "dk")
-        eta_suffix = f" ({target_stop_name}'e ~{matched_bus['min']} {eta_word})" if matched_bus and matched_bus["min"] < 999 else ""
+        if matched_bus and matched_bus["min"] < 999:
+            eta_suffix = f" ({html.escape(target_stop_name)}'e <b>~{matched_bus['min']} dk</b>" + (" kaldı)" if "kaldı" in eta_word else ")")
+        else:
+            eta_suffix = ""
         prev_close = self.saw_cp_close.get(cp_id, False)
 
         def _make_msg(note: str) -> str:
             self._mark_sent(cp_id, now)
             self.saw_cp_close[cp_id] = False
-            headline = cp["headline"]
+            headline = html.escape(cp["headline"])
+            headline = re.sub(r"\b(\d+)\s+durak\b", r"<b>\1 durak</b>", headline)
+            safe_tag = html.escape(bus_tag)
             if cp_id == "cp_24":
                 depart_est = (now - timedelta(minutes=26)).strftime("%H:%M")
-                headline = f"{bus_tag} — Taçspor'da! (~{depart_est} kalkışı)"
-            elif not headline.startswith(display_route):
-                headline = f"{bus_tag} — {headline}"
+                headline = f"{safe_tag} — Taçspor'da! (~{depart_est} kalkışı)"
+            elif not cp["headline"].startswith(display_route):
+                headline = f"{safe_tag} — {headline}"
             return (
                 f"{self.badge} {headline}\n"
-                f"📍 {cp['name']} ({cp['order']}. durak){eta_suffix}"
+                f"📍 {html.escape(cp['name'])} ({cp['order']}. durak){eta_suffix}"
             )
 
         if cp_filtered:
@@ -1030,21 +1040,21 @@ def run_self_test() -> int:
     wt.collect_alerts([{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 5 dk"}], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False)
     assert wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 3 dk"}], "Ataşehir İlçe MEM", 6, day, True) is None
     m24 = wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 1 dk"}], "Ataşehir İlçe MEM", 5, day, True)
-    assert m24 and m24.startswith("🟨") and "Taçspor'da!" in m24 and "~07:04 kalkışı" in m24 and "(24. durak)" in m24 and "~5 dk kaldı" in m24
+    assert m24 and m24.startswith("🟨") and "Taçspor'da!" in m24 and "~07:04 kalkışı" in m24 and "(24. durak)" in m24 and "<b>~5 dk</b> kaldı" in m24
     assert wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 1 dk"}], "Ataşehir İlçe MEM", 5, day, True) is None
 
     # 25. durak (Vakıf): 4 dk -> listeden doğrudan silindi -> 3 durak kaldı
     assert wt.check_checkpoint(cp25, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:33) 4 dk"}], "Ataşehir İlçe MEM", 4, day, True) is None
     m25 = wt.check_checkpoint(cp25, [], "Ataşehir İlçe MEM", 3, day, True)
-    assert m25 and "3 durak kaldı" in m25 and "Vakıf (25. durak)" in m25
+    assert m25 and "<b>3 durak</b> kaldı" in m25 and "Vakıf (25. durak)" in m25
 
     # 26. durak (Dilek Sabancı Cd.): 1 dk -> 2 durak ötede
     m26 = wt.check_checkpoint(cp26, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:34) 1 dk"}], "Ataşehir İlçe MEM", 2, day, True)
-    assert m26 and "2 durak ötede, çok yaklaştı." in m26 and "Dilek Sabancı Caddesi (26. durak)" in m26
+    assert m26 and "<b>2 durak</b> ötede, çok yaklaştı." in m26 and "Dilek Sabancı Caddesi (26. durak)" in m26
 
     # 27. durak (Dilek Sabancı MTAL): 1 dk -> 1 durak kaldı
     m27 = wt.check_checkpoint(cp27, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 1 dk"}], "Ataşehir İlçe MEM", 1, day, True)
-    assert m27 and "1 durak kaldı" in m27 and "Dilek Sabancı MTAL (27. durak)" in m27
+    assert m27 and "<b>1 durak</b> kaldı" in m27 and "Dilek Sabancı MTAL (27. durak)" in m27
 
     # 28. durak: <= 4 dk sonra hata -> yanlış 'geçti' atma; geçerli boş yanıt -> 'senin durağından geçti'
     assert wt.collect_alerts([{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 3 dk"}], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False) == []
@@ -1069,7 +1079,7 @@ def run_self_test() -> int:
         emit_eta_alerts=False,
     )
     ek_m10 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:28) 1 dk"}], "LÖSEV", 2, t0, True, display_route="19EK")
-    assert ek_m10 and ek_m10.startswith("🟦") and "(2. otobüs • ~07:28)" in ek_m10 and "Uydukent (45. durak)" in ek_m10 and "~15 dk kaldı" in ek_m10
+    assert ek_m10 and ek_m10.startswith("🟦") and "(2. otobüs • ~07:28)" in ek_m10 and "Uydukent (45. durak)" in ek_m10 and "<b>10 durak</b> ötede." in ek_m10 and "<b>~15 dk</b> kaldı" in ek_m10
     # 07:27:15 -> 2. otobüs 1 dk, arkasında 3. otobüs 8 dk (4 satır)
     t1 = datetime(2026, 12, 28, 7, 27, 15)
     assert wt_ek.collect_alerts(
@@ -1372,7 +1382,7 @@ def main() -> int:
                                     display_route=display_route,
                                 )
                                 if cp_msg:
-                                    send_telegram_message(cp_msg, tg_token, tg_chat_id)
+                                    send_telegram_message(cp_msg, tg_token, tg_chat_id, parse_mode="HTML")
                                 if sequential_checkpoints:
                                     break
                             except Exception as cp_err:
