@@ -722,7 +722,7 @@ class WebAlertTracker:
         if not bus:
             return display_route
         clock_part = f" • ~{bus['clock']}" if bus.get("clock") else ""
-        return f"{display_route} (#{bus['num']}{clock_part})"
+        return f"{display_route} ({bus['num']}. otobüs{clock_part})"
 
     def _can_send(self, event_id: str, now: datetime) -> bool:
         if self.cooldown_min == 0:
@@ -1069,7 +1069,7 @@ def run_self_test() -> int:
         emit_eta_alerts=False,
     )
     ek_m10 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:28) 1 dk"}], "LÖSEV", 2, t0, True, display_route="19EK")
-    assert ek_m10 and ek_m10.startswith("🟦") and "(#2 • ~07:28)" in ek_m10 and "Uydukent (45. durak)" in ek_m10 and "~15 dk kaldı" in ek_m10
+    assert ek_m10 and ek_m10.startswith("🟦") and "(2. otobüs • ~07:28)" in ek_m10 and "Uydukent (45. durak)" in ek_m10 and "~15 dk kaldı" in ek_m10
     # 07:27:15 -> 2. otobüs 1 dk, arkasında 3. otobüs 8 dk (4 satır)
     t1 = datetime(2026, 12, 28, 7, 27, 15)
     assert wt_ek.collect_alerts(
@@ -1099,7 +1099,7 @@ def run_self_test() -> int:
         display_route="19EK",
         emit_eta_alerts=False,
     )
-    assert len(ek_pass2) == 1 and "LÖSEV durağından geçti." in ek_pass2[0] and "#2" in ek_pass2[0] and "(55. durak)" in ek_pass2[0]
+    assert len(ek_pass2) == 1 and "LÖSEV durağından geçti." in ek_pass2[0] and "2. otobüs" in ek_pass2[0] and "(55. durak)" in ek_pass2[0]
 
     print("SELF-TEST PASS (210231, Türkçe normalizasyon, Pazar/pencere kontrolü, web parser, ETA ve Telegram eşikleri doğrulandı)")
     print_soap_results(r2, DEFAULT_ROUTES, "SIM-07:10:25")
