@@ -1174,7 +1174,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--health-alert-at",
         default="",
-        help="Belirtilen saate kadar (ör. 07:20) İETT'den hiç geçerli veri gelmezse Telegram'a 1 kez uyarı atar",
+        help="Virgülle ayrılmış saatlere kadar (ör. 07:20,07:30) İETT'den hiç geçerli veri gelmezse her saatte 1 kez uyarı atar",
     )
     parser.add_argument(
         "--source",
@@ -1214,10 +1214,15 @@ def main() -> int:
         )
 
     window_bounds = parse_time_window(args.window) if args.window.strip() else None
-    health_alert_time: Optional[dtime] = None
+    health_alert_times: list[dtime] = []
     if args.health_alert_at.strip():
-        hh, mm = (int(x) for x in args.health_alert_at.strip().split(":"))
-        health_alert_time = dtime(hh, mm)
+        for part in args.health_alert_at.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            hh, mm = (int(x) for x in part.split(":"))
+            health_alert_times.append(dtime(hh, mm))
+        health_alert_times.sort()
 
     stop_code = str(args.stop).strip()
     stop_lat, stop_lon, stop_label = resolve_stop(
@@ -1265,7 +1270,7 @@ def main() -> int:
     )
     health_day: Optional[str] = None
     saw_valid_web_data = False
-    sent_health_alert = False
+    sent_health_alerts: set[str] = set()
 
     entered_window = False
     while True:
@@ -1323,26 +1328,27 @@ def main() -> int:
                 if health_day != day_key:
                     health_day = day_key
                     saw_valid_web_data = False
-                    sent_health_alert = False
+                    sent_health_alerts.clear()
                 if web_ok:
                     saw_valid_web_data = True
                 if (
                     args.notify_telegram
                     and tg_token
                     and tg_chat_id
-                    and health_alert_time is not None
+                    and health_alert_times
                     and not saw_valid_web_data
-                    and not sent_health_alert
-                    and now.time() >= health_alert_time
                 ):
-                    sent_health_alert = True
-                    send_telegram_message(
-                        f"{stop_badge} İETT servisinden şu an bilgi alınamıyor.\n"
-                        f"⏰ Saat {now.strftime('%H:%M')} oldu ama canlı durak verisi gelmedi.\n"
-                        f"📍 {stop_short_name} durağı",
-                        tg_token,
-                        tg_chat_id,
-                    )
+                    for alert_t in health_alert_times:
+                        alert_key = alert_t.strftime("%H:%M")
+                        if alert_key not in sent_health_alerts and now.time() >= alert_t:
+                            sent_health_alerts.add(alert_key)
+                            send_telegram_message(
+                                f"{stop_badge} İETT servisinden şu an bilgi alınamıyor.\n"
+                                f"⏰ Saat {now.strftime('%H:%M')} oldu ama canlı durak verisi gelmedi.\n"
+                                f"📍 {stop_short_name} durağı",
+                                tg_token,
+                                tg_chat_id,
+                            )
                 if args.notify_telegram and tg_token and tg_chat_id:
                     display_route = "19T-1" if "19T-1" in routes else (routes[0] if routes else "19T")
                     checkpoints = stop_cfg.get("checkpoints", [])

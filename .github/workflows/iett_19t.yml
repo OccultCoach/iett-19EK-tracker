@@ -44,7 +44,7 @@ jobs:
           TZ: Europe/Istanbul
         run: |
           if [ "${{ inputs.mode }}" = "track" ]; then
-            python iett_eta_tracker.py --stop 205712 --routes 19EK --source web --skip-stop-api --window 07:10-07:50 --weekdays-only --health-alert-at 07:20 --notify-telegram --interval 12
+            python iett_eta_tracker.py --stop 205712 --routes 19EK --source web --skip-stop-api --window 07:10-07:50 --weekdays-only --health-alert-at 07:20,07:30 --notify-telegram --interval 12
           else
             python iett_eta_tracker.py --stop 205712 --routes 19EK --source web --skip-stop-api --notify-telegram --once
           fi
