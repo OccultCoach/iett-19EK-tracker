@@ -771,10 +771,9 @@ class WebAlertTracker:
                 headline = f"{bus_tag} — Taçspor'da! (~{depart_est} kalkışı)"
             elif not headline.startswith(display_route):
                 headline = f"{bus_tag} — {headline}"
-            durak_durum = "" if note == "durakta" else " (az önce geçti)"
             return (
                 f"{self.badge} {headline}\n"
-                f"📍 {cp['name']} ({cp['order']}. durak){durak_durum}{eta_suffix}"
+                f"📍 {cp['name']} ({cp['order']}. durak){eta_suffix}"
             )
 
         if cp_filtered:
