@@ -45,9 +45,9 @@ KNOWN_STOPS = {
         "cooldown_min": 3,
         "sequential_checkpoints": False,
         "checkpoints": [
-            {"id": "cp_10_left", "code": "211451", "name": "Uydukent", "order": 45, "headline": "19EK 10 durak ötede.", "eta_word": "dk kaldı"},
-            {"id": "cp_5_left", "code": "205762", "name": "Ataşehir Plazalar", "order": 50, "headline": "19EK 5 durak ötede.", "eta_word": "dk kaldı"},
-            {"id": "cp_2_left", "code": "205732", "name": "Mustafa Kanat Camii", "order": 53, "headline": "19EK 2 durak ötede, çok yaklaştı.", "eta_word": "dk"},
+            {"id": "cp_10_left", "code": "211451", "name": "Uydukent", "order": 45, "headline": "10 durak ötede.", "min_eta_to_target": 8, "eta_word": "dk kaldı"},
+            {"id": "cp_5_left", "code": "205762", "name": "Ataşehir Plazalar", "order": 50, "headline": "5 durak ötede.", "min_eta_to_target": 4, "eta_word": "dk kaldı"},
+            {"id": "cp_2_left", "code": "205732", "name": "Mustafa Kanat Camii", "order": 53, "headline": "2 durak ötede, çok yaklaştı.", "min_eta_to_target": 1, "eta_word": "dk"},
         ],
     },
     "213861": {
@@ -624,7 +624,7 @@ def format_vehicle_alert(r: dict, stop_code: str, stop_label: str, event_label: 
 
 
 class WebAlertTracker:
-    """Durak kontrol noktalarıyla bildirim üretir; cooldown_min > 0 ise birden fazla aracı destekler."""
+    """Durak kontrol noktaları ve araç kimliği (#1, #2, #3 + ~HH:MM) ile bildirim üretir."""
 
     CLOSE_PASS_THRESHOLD_MIN = 4
 
@@ -643,8 +643,15 @@ class WebAlertTracker:
         self.sent_events: set[str] = set()
         self.last_sent_at: dict[str, datetime] = {}
         self.last_min_eta: Optional[int] = None
+        self.prev_closest_min: Optional[int] = None
+        self.prev_closest_clock: Optional[str] = None
+        self.prev_closest_label: Optional[str] = None
+        self.prev_filtered_count: int = 0
         self.saw_bus_close: bool = False
         self.saw_cp_close: dict[str, bool] = {}
+        self.current_target_buses: list[dict] = []
+        self._next_bus_num: int = 1
+        self._bus_registry: list[dict] = []
 
     def _reset_if_new_day(self, now: datetime) -> None:
         day_key = now.strftime("%Y-%m-%d")
@@ -653,8 +660,69 @@ class WebAlertTracker:
             self.sent_events.clear()
             self.last_sent_at.clear()
             self.last_min_eta = None
+            self.prev_closest_min = None
+            self.prev_closest_clock = None
+            self.prev_closest_label = None
+            self.prev_filtered_count = 0
             self.saw_bus_close = False
             self.saw_cp_close.clear()
+            self.current_target_buses.clear()
+            self._next_bus_num = 1
+            self._bus_registry.clear()
+
+    def _clock_to_minutes(self, clock: Optional[str]) -> Optional[int]:
+        if not clock or ":" not in clock:
+            return None
+        try:
+            hh, mm = (int(x) for x in clock.split(":"))
+            return hh * 60 + mm
+        except ValueError:
+            return None
+
+    def _assign_bus_number(self, clock: Optional[str], eta_min: int, now: datetime) -> tuple[int, Optional[str]]:
+        """Aynı araca kararlı bir #1/#2/#3 numarası atar (varış saati ±4 dk toleranslı)."""
+        est_clock = clock
+        if not est_clock and eta_min < 999:
+            est_clock = (now + timedelta(minutes=eta_min)).strftime("%H:%M")
+        est_abs = self._clock_to_minutes(est_clock)
+
+        if est_abs is not None:
+            best_entry = None
+            best_diff = 999
+            for entry in self._bus_registry:
+                diff = abs(entry["abs_min"] - est_abs)
+                if diff <= 4 and diff < best_diff:
+                    best_diff = diff
+                    best_entry = entry
+            if best_entry is not None:
+                best_entry["abs_min"] = est_abs
+                best_entry["clock"] = est_clock
+                best_entry["last_seen"] = now
+                return best_entry["num"], est_clock
+
+        num = self._next_bus_num
+        self._next_bus_num += 1
+        if est_abs is not None:
+            self._bus_registry.append({
+                "num": num,
+                "abs_min": est_abs,
+                "clock": est_clock,
+                "last_seen": now,
+            })
+        return num, est_clock
+
+    def _match_target_bus(self, min_eta_to_target: int) -> Optional[dict]:
+        """Hedef duraktaki otobüsler içinden checkpoint mesafesine uyan ilk aracı seçer."""
+        for bus in self.current_target_buses:
+            if bus["min"] >= min_eta_to_target:
+                return bus
+        return None
+
+    def _format_bus_tag(self, display_route: str, bus: Optional[dict]) -> str:
+        if not bus:
+            return display_route
+        clock_part = f" • ~{bus['clock']}" if bus.get("clock") else ""
+        return f"{display_route} (#{bus['num']}{clock_part})"
 
     def _can_send(self, event_id: str, now: datetime) -> bool:
         if self.cooldown_min == 0:
@@ -662,7 +730,8 @@ class WebAlertTracker:
         last_dt = self.last_sent_at.get(event_id)
         if last_dt is None:
             return True
-        return (now - last_dt) >= timedelta(minutes=self.cooldown_min)
+        cooldown = 1 if event_id == "passed" else self.cooldown_min
+        return (now - last_dt) >= timedelta(minutes=cooldown)
 
     def _mark_sent(self, event_id: str, now: datetime) -> None:
         self.sent_events.add(event_id)
@@ -686,21 +755,26 @@ class WebAlertTracker:
         if self.cooldown_min == 0 and "passed" in self.sent_events:
             return None
 
+        min_req = int(cp.get("min_eta_to_target", 0))
+        matched_bus = self._match_target_bus(min_req) if min_req > 0 else (self.current_target_buses[0] if self.current_target_buses else None)
+        bus_tag = self._format_bus_tag(display_route, matched_bus)
         eta_word = cp.get("eta_word", "dk")
-        eta_suffix = f" ({target_stop_name}'e ~{target_eta_min} {eta_word})" if target_eta_min is not None else ""
+        eta_suffix = f" ({target_stop_name}'e ~{matched_bus['min']} {eta_word})" if matched_bus and matched_bus["min"] < 999 else ""
         prev_close = self.saw_cp_close.get(cp_id, False)
 
         def _make_msg(note: str) -> str:
             self._mark_sent(cp_id, now)
             self.saw_cp_close[cp_id] = False
-            headline = cp["headline"].replace("19T-1", display_route)
+            headline = cp["headline"]
             if cp_id == "cp_24":
                 depart_est = (now - timedelta(minutes=26)).strftime("%H:%M")
-                headline = f"{display_route} Taçspor'da! (~{depart_est} kalkışı)"
-            durak_durum = "durağında" if note == "durakta" else "durağından az önce geçti"
+                headline = f"{bus_tag} — Taçspor'da! (~{depart_est} kalkışı)"
+            elif not headline.startswith(display_route):
+                headline = f"{bus_tag} — {headline}"
+            durak_durum = "" if note == "durakta" else " (az önce geçti)"
             return (
                 f"{self.badge} {headline}\n"
-                f"📍 {cp['order']}. durak: {cp['name']} {durak_durum}{eta_suffix}"
+                f"📍 {cp['name']} ({cp['order']}. durak){durak_durum}{eta_suffix}"
             )
 
         if cp_filtered:
@@ -714,7 +788,7 @@ class WebAlertTracker:
                 return _make_msg("durakta")
             if closest_min <= self.CLOSE_PASS_THRESHOLD_MIN:
                 self.saw_cp_close[cp_id] = True
-            elif prev_close and closest_min > 10:
+            elif prev_close and closest_min >= 5:
                 return _make_msg("az önce geçti")
         elif prev_close:
             return _make_msg("az önce geçti")
@@ -736,50 +810,78 @@ class WebAlertTracker:
         if not data_valid:
             return messages
 
-        order_prefix = f"{self.stop_order}. durak: " if self.stop_order else ""
+        order_suffix = f" ({self.stop_order}. durak)" if self.stop_order else ""
 
-        def _make_passed_msg() -> str:
+        def _make_passed_msg(label: Optional[str]) -> str:
             self._mark_sent("passed", now)
             self.saw_bus_close = False
+            tag = label or display_route
             if self.stop_order == 55:
                 return (
-                    f"{self.badge} {display_route} {stop_name_short} durağından geçti.\n"
+                    f"{self.badge} {tag} — {stop_name_short} durağından geçti.\n"
                     f"⏰ Listeden silindi\n"
-                    f"📍 {order_prefix}{stop_name_short} durağı"
+                    f"📍 {stop_name_short}{order_suffix}"
                 )
             return (
-                f"{self.badge} {display_route} senin durağından geçti.\n"
+                f"{self.badge} {tag} — senin durağından geçti.\n"
                 f"⏰ Listeden silindi\n"
-                f"📍 {order_prefix}{stop_name_short} durağı"
+                f"📍 {stop_name_short}{order_suffix}"
             )
 
         if filtered:
-            etas = []
+            parsed = []
             for item in filtered:
                 mins, clock = extract_eta_from_web_info(item["info"])
-                etas.append((mins if mins is not None else 999, clock, item))
-            etas.sort(key=lambda x: x[0])
-            closest_min, _, closest_item = etas[0]
+                min_val = mins if mins is not None else 999
+                num, est_clock = self._assign_bus_number(clock, min_val, now)
+                parsed.append({
+                    "min": min_val,
+                    "clock": est_clock,
+                    "num": num,
+                    "item": item,
+                })
+            parsed.sort(key=lambda x: x["min"])
+            self.current_target_buses = parsed
+            closest = parsed[0]
+            closest_min = closest["min"]
+            closest_label = self._format_bus_tag(display_route, closest)
 
-            if self.saw_bus_close and closest_min > 10 and self._can_send("passed", now):
-                messages.append(_make_passed_msg())
-                return messages
+            jumped_ahead = (
+                self.prev_closest_min is not None
+                and self.prev_closest_min <= 2
+                and (
+                    closest_min >= self.prev_closest_min + 4
+                    or len(parsed) < self.prev_filtered_count
+                )
+            )
+
+            if self.saw_bus_close and (closest_min > 10 or jumped_ahead) and self._can_send("passed", now):
+                messages.append(_make_passed_msg(self.prev_closest_label))
 
             if closest_min <= self.CLOSE_PASS_THRESHOLD_MIN:
                 self.saw_bus_close = True
             self.last_min_eta = closest_min if closest_min < 999 else None
+            self.prev_closest_min = closest_min if closest_min < 999 else None
+            self.prev_closest_clock = closest["clock"]
+            self.prev_closest_label = closest_label
+            self.prev_filtered_count = len(parsed)
 
             if emit_eta_alerts:
                 for thr in self.thresholds_min:
                     tag = f"eta_{thr}"
                     if closest_min <= thr and self._can_send(tag, now):
                         self._mark_sent(tag, now)
-                        messages.append(format_web_arrival_message(closest_item, stop_name_short, display_route))
+                        messages.append(format_web_arrival_message(closest["item"], stop_name_short, display_route))
                         break
         else:
+            self.current_target_buses = []
             self.last_min_eta = None
             if self.saw_bus_close and self._can_send("passed", now):
-                messages.append(_make_passed_msg())
+                messages.append(_make_passed_msg(self.prev_closest_label))
+            self.prev_closest_min = None
+            self.prev_closest_clock = None
+            self.prev_closest_label = None
+            self.prev_filtered_count = 0
 
         return messages
 
@@ -926,43 +1028,79 @@ def run_self_test() -> int:
     cp24, cp25, cp26, cp27 = cps[0], cps[1], cps[2], cps[3]
 
     # 24. durak (Taçspor): 1 dk -> ilk bildirim + tahmini kalkış saati
+    wt.collect_alerts([{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 5 dk"}], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False)
     assert wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 3 dk"}], "Ataşehir İlçe MEM", 6, day, True) is None
     m24 = wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 1 dk"}], "Ataşehir İlçe MEM", 5, day, True)
-    assert m24 and m24.startswith("🟨") and "Taçspor'da!" in m24 and "~07:04 kalkışı" in m24 and "~5 dk kaldı" in m24
+    assert m24 and m24.startswith("🟨") and "Taçspor'da!" in m24 and "~07:04 kalkışı" in m24 and "(24. durak)" in m24 and "~5 dk kaldı" in m24
     assert wt.check_checkpoint(cp24, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:32) 1 dk"}], "Ataşehir İlçe MEM", 5, day, True) is None
 
     # 25. durak (Vakıf): 4 dk -> listeden doğrudan silindi -> 3 durak kaldı
     assert wt.check_checkpoint(cp25, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:33) 4 dk"}], "Ataşehir İlçe MEM", 4, day, True) is None
     m25 = wt.check_checkpoint(cp25, [], "Ataşehir İlçe MEM", 3, day, True)
-    assert m25 and "3 durak kaldı" in m25 and "Vakıf" in m25
+    assert m25 and "3 durak kaldı" in m25 and "Vakıf (25. durak)" in m25
 
     # 26. durak (Dilek Sabancı Cd.): 1 dk -> 2 durak ötede
     m26 = wt.check_checkpoint(cp26, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:34) 1 dk"}], "Ataşehir İlçe MEM", 2, day, True)
-    assert m26 and "2 durak ötede, çok yaklaştı." in m26 and "Dilek Sabancı Caddesi durağında" in m26
+    assert m26 and "2 durak ötede, çok yaklaştı." in m26 and "Dilek Sabancı Caddesi (26. durak)" in m26
 
     # 27. durak (Dilek Sabancı MTAL): 1 dk -> 1 durak kaldı
     m27 = wt.check_checkpoint(cp27, [{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 1 dk"}], "Ataşehir İlçe MEM", 1, day, True)
-    assert m27 and "1 durak kaldı" in m27 and "Dilek Sabancı MTAL durağında" in m27
+    assert m27 and "1 durak kaldı" in m27 and "Dilek Sabancı MTAL (27. durak)" in m27
 
     # 28. durak: <= 4 dk sonra hata -> yanlış 'geçti' atma; geçerli boş yanıt -> 'senin durağından geçti'
     assert wt.collect_alerts([{"hat_kodu": "19T", "info": "ATATÜRK BULVARI (07:35) 3 dk"}], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False) == []
     assert wt.collect_alerts([], "Ataşehir İlçe MEM", day, False, emit_eta_alerts=False) == []
     passed_msgs = wt.collect_alerts([], "Ataşehir İlçe MEM", day, True, emit_eta_alerts=False)
-    assert len(passed_msgs) == 1 and passed_msgs[0].startswith("🟨") and "senin durağından geçti." in passed_msgs[0]
+    assert len(passed_msgs) == 1 and passed_msgs[0].startswith("🟨") and "senin durağından geçti." in passed_msgs[0] and "(28. durak)" in passed_msgs[0]
 
-    # 19EK (LÖSEV, 205712) + 3 dk cooldown ile çift otobüs testi
+    # 19EK (LÖSEV, 205712) — 28 Aralık 07:27:15 -> 07:27:30 gerçek senaryo testi!
     wt_ek = WebAlertTracker(badge="🟦", stop_order=55, cooldown_min=3)
     cp_ek10 = KNOWN_STOPS["205712"]["checkpoints"][0]
-    ek1 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:20) 1 dk"}], "LÖSEV", 12, day, True, display_route="19EK")
-    assert ek1 and ek1.startswith("🟦") and "10 durak ötede" in ek1 and "Uydukent" in ek1
-    # 1 dk sonra spam yapmamalı
-    assert wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:21) 1 dk"}], "LÖSEV", 12, day + timedelta(minutes=1), True, display_route="19EK") is None
-    # 4 dk sonra 2. 19EK otobüsü gelince tekrar bildirmeli
-    ek2 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:24) 1 dk"}], "LÖSEV", 12, day + timedelta(minutes=4), True, display_route="19EK")
-    assert ek2 and ek2.startswith("🟦") and "10 durak ötede" in ek2
-    assert wt_ek.collect_alerts([{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:30) 2 dk"}], "LÖSEV", day + timedelta(minutes=8), True, display_route="19EK", emit_eta_alerts=False) == []
-    ek_pass = wt_ek.collect_alerts([], "LÖSEV", day + timedelta(minutes=9), True, display_route="19EK", emit_eta_alerts=False)
-    assert len(ek_pass) == 1 and ek_pass[0].startswith("🟦") and "LÖSEV durağından geçti." in ek_pass[0]
+    t0 = datetime(2026, 12, 28, 7, 14)
+    # 1. otobüs 2 dk uzaktayken 2. otobüs 10 durak ötede (Uydukent) -> 1. otobüsün '2 dk'sı yerine 2. otobüsün '15 dk'sı yazmalı!
+    wt_ek.collect_alerts(
+        [
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:15) 2 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:28) 15 dk"},
+        ],
+        "LÖSEV",
+        t0,
+        True,
+        display_route="19EK",
+        emit_eta_alerts=False,
+    )
+    ek_m10 = wt_ek.check_checkpoint(cp_ek10, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:28) 1 dk"}], "LÖSEV", 2, t0, True, display_route="19EK")
+    assert ek_m10 and ek_m10.startswith("🟦") and "(#2 • ~07:28)" in ek_m10 and "Uydukent (45. durak)" in ek_m10 and "~15 dk kaldı" in ek_m10
+    # 07:27:15 -> 2. otobüs 1 dk, arkasında 3. otobüs 8 dk (4 satır)
+    t1 = datetime(2026, 12, 28, 7, 27, 15)
+    assert wt_ek.collect_alerts(
+        [
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:26) 1 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:33) 8 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:59) 34 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (08:04) 39 dk"},
+        ],
+        "LÖSEV",
+        t1,
+        True,
+        display_route="19EK",
+        emit_eta_alerts=False,
+    ) == []
+    # 07:27:30 -> 2. otobüs silindi, geriye 3. otobüs 8 dk kaldı (3 satır) -> 2. otobüs için 'geçti' YAKALANMALI!
+    t2 = datetime(2026, 12, 28, 7, 27, 30)
+    ek_pass2 = wt_ek.collect_alerts(
+        [
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:34) 8 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (08:01) 35 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (08:03) 37 dk"},
+        ],
+        "LÖSEV",
+        t2,
+        True,
+        display_route="19EK",
+        emit_eta_alerts=False,
+    )
+    assert len(ek_pass2) == 1 and "LÖSEV durağından geçti." in ek_pass2[0] and "#2" in ek_pass2[0] and "(55. durak)" in ek_pass2[0]
 
     print("SELF-TEST PASS (210231, Türkçe normalizasyon, Pazar/pencere kontrolü, web parser, ETA ve Telegram eşikleri doğrulandı)")
     print_soap_results(r2, DEFAULT_ROUTES, "SIM-07:10:25")
@@ -1125,6 +1263,7 @@ def main() -> int:
     saw_valid_web_data = False
     sent_health_alert = False
 
+    entered_window = False
     while True:
         now = datetime.now()
         now_str = now.strftime("%H:%M:%S")
@@ -1135,8 +1274,12 @@ def main() -> int:
             if args.once:
                 print(f"[{now_str}] Takip penceresi veya gün dışında.")
                 return 0
+            if entered_window:
+                print(f"[{now_str}] Takip penceresi ({args.window}) tamamlandı; temiz çıkış yapılıyor.")
+                return 0
             time.sleep(60)
             continue
+        entered_window = True
 
         if not window_bounds and (
             (args.weekdays_only and now.weekday() >= 5) or (args.skip_sunday and now.weekday() == 6)
