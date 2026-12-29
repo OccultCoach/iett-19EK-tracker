@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -58,6 +59,13 @@ CHECKPOINTS = (
 )
 
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
+WMYBUS_URL = "https://iett.istanbul/WMyBus"
+TARGET_STOP_CODE = "205712"
+CHECKPOINT_MIN_ETA = {
+    "cp_45": (8, "dk kaldı"),
+    "cp_50": (4, "dk kaldı"),
+    "cp_53": (1, "dk"),
+}
 
 
 class SoapApiError(RuntimeError):
@@ -152,6 +160,45 @@ def parse_signal_time(raw: str) -> Optional[datetime]:
     return None
 
 
+def fetch_losev_etas(
+    stop_code: str = TARGET_STOP_CODE,
+    route_code: str = ROUTE_CODE,
+    timeout: int = 6,
+) -> list[int]:
+    """iett.istanbul/WMyBus üzerinden hedef duraktaki yaklaşık varış dakikalarını (artan sırada) döner."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "tr-TR,tr;q=0.9",
+    }
+    try:
+        r = requests.get(
+            WMYBUS_URL,
+            params={"dcode": stop_code, "hcode": route_code, "_": int(time.time() * 1000)},
+            headers=headers,
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return []
+        matches = re.findall(r"\(\s*\d{1,2}[:.]\d{2}\s*\)\s*(\d+)\s*dk", r.text, flags=re.IGNORECASE)
+        etas = sorted(int(m) for m in matches)
+        return etas
+    except Exception:
+        return []
+
+
+def pick_eta_for_checkpoint(cp_id: str, etas: list[int], rank: int = 0) -> Optional[int]:
+    """Durak mesafesi (min_eta) ve sıraya göre en uygun tahmini dakikayı seçer."""
+    if not etas or cp_id not in CHECKPOINT_MIN_ETA:
+        return None
+    min_eta, _ = CHECKPOINT_MIN_ETA[cp_id]
+    candidates = [e for e in etas if e >= min_eta]
+    if not candidates:
+        return None
+    if 0 <= rank < len(candidates):
+        return candidates[rank]
+    return candidates[0]
+
+
 class GpsBusTracker:
     """Her otobüsü kapino kimliği ve sıralı durak indeksiyle tekil takip eder."""
 
@@ -162,12 +209,14 @@ class GpsBusTracker:
         target_short_name: str = TARGET_STOP_SHORT_NAME,
         route_code: str = ROUTE_CODE,
         badge: str = BADGE,
+        eta_fetcher=None,
     ):
         self.route_stops = route_stops
         self.target_order = target_order
         self.target_short_name = target_short_name
         self.route_code = route_code
         self.badge = badge
+        self.eta_fetcher = eta_fetcher
         self._day = None
         self.bus_numbers: dict[str, int] = {}
         self.next_bus_num = 1
@@ -191,6 +240,7 @@ class GpsBusTracker:
     def process(self, buses: list[dict], now: datetime) -> list[str]:
         self._reset_if_new_day(now)
         messages: list[str] = []
+        cached_etas: Optional[list[int]] = None
 
         # Kararlı sıralama için yakın durak sırası azalan (hedefe en yakın önce)
         relevant: list[tuple[int, str, str, dict]] = []
@@ -209,6 +259,7 @@ class GpsBusTracker:
 
         relevant.sort(key=lambda x: (-x[0], x[1]))
 
+        in_approach_rank = 0
         for order, kapino, stop_name, _bus in relevant:
             prev_max = self.max_order_seen.get(kapino, 0)
 
@@ -225,15 +276,25 @@ class GpsBusTracker:
 
             # 45..55 arası kontrol noktaları
             if eff_order <= self.target_order:
+                current_rank = in_approach_rank
+                in_approach_rank += 1
                 for cp in CHECKPOINTS:
                     if cp["min_order"] <= eff_order <= cp["max_order"]:
                         key = (kapino, cp["id"])
                         if key not in self.sent_keys:
                             self.sent_keys.add(key)
+                            eta_suffix = ""
+                            if self.eta_fetcher is not None:
+                                if cached_etas is None:
+                                    cached_etas = self.eta_fetcher()
+                                eta_val = pick_eta_for_checkpoint(cp["id"], cached_etas, rank=current_rank)
+                                if eta_val is not None:
+                                    _, eta_word = CHECKPOINT_MIN_ETA[cp["id"]]
+                                    eta_suffix = f" ({self.target_short_name}'e ~{eta_val} {eta_word})"
                             actual_info = (
-                                f"📍 {stop_name} ({eff_order}. durak)"
+                                f"📍 {stop_name} ({eff_order}. durak){eta_suffix}"
                                 if eff_order != cp["order"]
-                                else f"📍 {cp['name']} ({cp['order']}. durak)"
+                                else f"📍 {cp['name']} ({cp['order']}. durak){eta_suffix}"
                             )
                             messages.append(f"{self.badge} {label} — {cp['headline']}\n{actual_info}")
                         break
@@ -353,7 +414,15 @@ def run_self_test() -> int:
     # 7) Eski GPS sinyali (> 5 dk) yok sayılmalı
     assert tracker.process([make_bus("C-1003", "211451", base - timedelta(minutes=10))], base) == []
 
-    print("V2 SELF-TEST PASS (kapino tekilliği, yapışık çift otobüs, monotonik sıra, geçti ve bayat sinyal doğrulandı)")
+    # 8) Hibrit ETA (Seçenek B): WMyBus verisi varsa eklenir, yoksa bildirim ETA'sız yine gider
+    eta_tracker = GpsBusTracker(eta_fetcher=lambda: [3, 9, 18])
+    em1 = eta_tracker.process([make_bus("C-2001", "205762", base)], base)
+    assert len(em1) == 1 and "(LÖSEV'e ~9 dk kaldı)" in em1[0], em1
+    empty_eta_tracker = GpsBusTracker(eta_fetcher=lambda: [])
+    em2 = empty_eta_tracker.process([make_bus("C-2002", "205732", base)], base)
+    assert len(em2) == 1 and "LÖSEV'e" not in em2[0], em2
+
+    print("V2 SELF-TEST PASS (kapino tekilliği, yapışık çift otobüs, monotonik sıra, geçti, bayat sinyal ve hibrit ETA doğrulandı)")
     return 0
 
 
@@ -386,7 +455,7 @@ def main() -> int:
     health_times = parse_health_times(args.health_alert_at)
     sent_health: set[dtime] = set()
     token, chat_ids = load_telegram_config() if args.notify_telegram else ("", [])
-    tracker = GpsBusTracker()
+    tracker = GpsBusTracker(eta_fetcher=fetch_losev_etas)
     entered_window = False
     got_valid_data = False
 
