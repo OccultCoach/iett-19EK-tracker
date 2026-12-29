@@ -29,7 +29,7 @@ SOAP_ACTION = "GetHatOtoKonum_json"
 REQUEST_TIMEOUT = 15
 STALE_SIGNAL_MINUTES = 5  # Bundan eski GPS sinyallerini yok say
 
-# 19EK -> UZUNÇAYIR METROBÜS (19EK_G_*) için doğrulanmış durak sırası (45..58)
+# 19EK -> UZUNÇAYIR METROBÜS (19EK_G_*) için doğrulanmış durak sırası (45..59)
 ROUTE_STOPS_19EK: dict[str, tuple[int, str]] = {
     "211451": (45, "Uydukent"),
     "207851": (46, "3. Cadde"),
@@ -45,6 +45,7 @@ ROUTE_STOPS_19EK: dict[str, tuple[int, str]] = {
     "210532": (56, "Zübeyde Hanım Öğretmenevi"),
     "226361": (57, "Ataşehir Hal"),
     "226331": (58, "Çayır Caddesi"),
+    "225654": (59, "Kozyatağı Metro"),
 }
 
 TARGET_STOP_ORDER = 55
