@@ -37,7 +37,25 @@ jobs:
       - name: Bagimliliklari kur
         run: pip install requests
 
+      - name: V2 aktif mi kontrol et
+        id: v2_check
+        if: inputs.mode == 'track'
+        env:
+          TZ: Europe/Istanbul
+          V2_ACTIVE_DATE: ${{ vars.V2_ACTIVE_DATE }}
+        run: |
+          TODAY=$(date +%F)
+          echo "Bugun: $TODAY | V2_ACTIVE_DATE: $V2_ACTIVE_DATE"
+          if [ "$V2_ACTIVE_DATE" = "$TODAY" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "PC'deki V2 bugun aktif; V1 yedegi atlandi."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "V2 bugun aktif degil; V1 yedegi devreye giriyor."
+          fi
+
       - name: 19EK Takibi
+        if: steps.v2_check.outputs.skip != 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

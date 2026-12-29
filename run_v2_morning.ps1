@@ -1,0 +1,178 @@
+﻿param(
+    [switch]$NoHibernate,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = "Continue"
+$ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $ProjectDir
+
+$LogDir = Join-Path $ProjectDir "logs"
+if (-not (Test-Path $LogDir)) {
+    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+}
+# 14 günden eski logları temizle
+Get-ChildItem -Path $LogDir -Filter "v2_morning_*.log" -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
+$Today = Get-Date -Format "yyyy-MM-dd"
+$LogFile = Join-Path $LogDir "v2_morning_$Today.log"
+
+function Write-Log {
+    param([string]$Message)
+    $line = "[$(Get-Date -Format 'HH:mm:ss')] $Message"
+    Write-Host $line
+    Add-Content -Path $LogFile -Value $line -Encoding UTF8
+}
+
+function Get-IdleSeconds {
+    if (-not ("IdleCheck" -as [type])) {
+        Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class IdleCheck {
+    [StructLayout(LayoutKind.Sequential)]
+    struct LASTINPUTINFO {
+        public uint cbSize;
+        public uint dwTime;
+    }
+    [DllImport("user32.dll")]
+    static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    public static double GetIdleSeconds() {
+        LASTINPUTINFO lii = new LASTINPUTINFO();
+        lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        if (!GetLastInputInfo(ref lii)) return 0;
+        uint elapsed = (uint)Environment.TickCount - lii.dwTime;
+        return elapsed / 1000.0;
+    }
+}
+"@
+    }
+    return [IdleCheck]::GetIdleSeconds()
+}
+
+function Set-GitHubV2ActiveDate {
+    param(
+        [string]$Token,
+        [string]$DateValue
+    )
+    $headers = @{
+        "Authorization" = "Bearer $Token"
+        "Accept" = "application/vnd.github+json"
+        "X-GitHub-Api-Version" = "2022-11-28"
+        "User-Agent" = "iett-v2-morning"
+    }
+    $body = @{ name = "V2_ACTIVE_DATE"; value = $DateValue } | ConvertTo-Json
+    try {
+        Invoke-RestMethod -Method PATCH `
+            -Uri "https://api.github.com/repos/OccultCoach/iett-19t-1-tracker/actions/variables/V2_ACTIVE_DATE" `
+            -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null
+        return $true
+    } catch {
+        try {
+            Invoke-RestMethod -Method POST `
+                -Uri "https://api.github.com/repos/OccultCoach/iett-19t-1-tracker/actions/variables" `
+                -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null
+            return $true
+        } catch {
+            Write-Log "HATA: V2_ACTIVE_DATE guncellenemedi: $($_.Exception.Message)"
+            return $false
+        }
+    }
+}
+
+$PythonExe = "C:\Users\BABA\AppData\Local\Microsoft\WindowsApps\python.exe"
+if (-not (Test-Path $PythonExe)) {
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { $PythonExe = $cmd.Source }
+}
+
+Write-Log "=== IETT 19EK V2 Sabah Protokolu Basladi ($Today) ==="
+Write-Log "Python: $PythonExe"
+
+$ConfigPath = Join-Path $ProjectDir "config.json"
+if (-not (Test-Path $ConfigPath)) {
+    Write-Log "HATA: config.json bulunamadi. Cikiliyor (V1 devreye girecek)."
+    exit 1
+}
+
+$Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+$GhToken = [string]$Config.GITHUB_VARIABLES_TOKEN
+
+# 07:09:30'a kadar SOAP erisimini dene (ag / elektrik / Wi-Fi isinma payi)
+$Deadline = (Get-Date).Date.AddHours(7).AddMinutes(9).AddSeconds(30)
+if ((Get-Date) -gt $Deadline -or $DryRun) {
+    $Deadline = (Get-Date).AddSeconds(45)
+}
+
+$SoapReady = $false
+$Attempt = 0
+while ((Get-Date) -lt $Deadline) {
+    $Attempt++
+    Write-Log "SOAP on kontrol (deneme $Attempt)..."
+    $out = & $PythonExe -u (Join-Path $ProjectDir "iett_gps_tracker_v2.py") --once 2>&1
+    if ($LASTEXITCODE -eq 0 -and ($out -join "`n") -match "SOAP OK") {
+        $SoapReady = $true
+        Write-Log "SOAP OK dogrulandi."
+        break
+    }
+    Write-Log "SOAP henuz hazir degil (exit=$LASTEXITCODE)."
+    Start-Sleep -Seconds 20
+}
+
+if (-not $SoapReady) {
+    Write-Log "SOAP 07:09:30'a kadar acilmadi. V2_ACTIVE_DATE guncellenmedi -> GitHub V1 devreye girecek."
+    exit 0
+}
+
+if ($DryRun) {
+    Write-Log "DRY-RUN: SOAP OK alindi, V2_ACTIVE_DATE ve uzun takip atlandi."
+    exit 0
+}
+
+if ($GhToken -and $GhToken.Length -ge 20) {
+    $Marked = Set-GitHubV2ActiveDate -Token $GhToken -DateValue $Today
+    if ($Marked) {
+        Write-Log "GitHub V2_ACTIVE_DATE = $Today olarak isaretlendi (V1 bugun sessiz kalacak)."
+    } else {
+        Write-Log "UYARI: V2_ACTIVE_DATE isaretlenemedi. Cift bildirim riski olmamasi icin cikiliyor (V1 calisacak)."
+        exit 0
+    }
+} else {
+    Write-Log "UYARI: GITHUB_VARIABLES_TOKEN bos. V2 yine de calistirilacak."
+}
+
+Write-Log "V2 canli GPS takibi baslatiliyor (07:10-07:50)..."
+$env:PYTHONUNBUFFERED = "1"
+& $PythonExe -u (Join-Path $ProjectDir "iett_gps_tracker_v2.py") `
+    --window 07:10-07:50 `
+    --weekdays-only `
+    --health-alert-at 07:20,07:30 `
+    --notify-telegram `
+    --interval 12 2>&1 | ForEach-Object {
+        Write-Log $_
+    }
+Write-Log "V2 takip tamamlandi (exit=$LASTEXITCODE)."
+
+if ($NoHibernate) {
+    Write-Log "NoHibernate secili; uyutma atlandi."
+    exit 0
+}
+
+# Guvenli Hibernate korumasi: Son 10 dakikada kullanici etkinligi varsa ASLA uyutma
+$IdleSec = [math]::Round((Get-IdleSeconds), 0)
+Write-Log "Kullanici bosta kalma suresi: ${IdleSec} sn"
+if ($IdleSec -ge 600) {
+    Write-Log "Kullanici aktif degil (>= 600 sn). 30 sn sonra Hibernate moduna geciliyor (iptal icin pencereyi kapatin)."
+    Start-Sleep -Seconds 30
+    $IdleSecAfter = [math]::Round((Get-IdleSeconds), 0)
+    if ($IdleSecAfter -ge 600) {
+        Write-Log "Hibernate baslatiliyor (shutdown /h)."
+        shutdown /h
+    } else {
+        Write-Log "30 sn icinde kullanici etkinligi algilandi (${IdleSecAfter} sn); Hibernate iptal edildi."
+    }
+} else {
+    Write-Log "Kullanici bilgisayar basinda (${IdleSec} sn < 600 sn); Hibernate atlandi."
+}
