@@ -66,13 +66,13 @@ function Set-GitHubV2ActiveDate {
     $body = @{ name = "V2_ACTIVE_DATE"; value = $DateValue } | ConvertTo-Json
     try {
         Invoke-RestMethod -Method PATCH `
-            -Uri "https://api.github.com/repos/OccultCoach/iett-19t-1-tracker/actions/variables/V2_ACTIVE_DATE" `
+            -Uri "https://api.github.com/repos/OccultCoach/iett-19EK-tracker/actions/variables/V2_ACTIVE_DATE" `
             -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null
         return $true
     } catch {
         try {
             Invoke-RestMethod -Method POST `
-                -Uri "https://api.github.com/repos/OccultCoach/iett-19t-1-tracker/actions/variables" `
+                -Uri "https://api.github.com/repos/OccultCoach/iett-19EK-tracker/actions/variables" `
                 -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null
             return $true
         } catch {
