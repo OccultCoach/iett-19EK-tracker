@@ -1,0 +1,28 @@
+name: IETT 19EK V2 SOAP Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test_soap_v2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Repo indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Bagimliliklari kur
+        run: pip install requests
+
+      - name: V2 Self-Test
+        run: python -u iett_gps_tracker_v2.py --self-test
+
+      - name: V2 Canli SOAP Erisim Testi (--once)
+        env:
+          TZ: Europe/Istanbul
+        run: python -u iett_gps_tracker_v2.py --once
