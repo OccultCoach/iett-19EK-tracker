@@ -731,9 +731,11 @@ class WebAlertTracker:
             })
         return num, est_clock
 
-    def _match_target_bus(self, min_eta_to_target: int) -> Optional[dict]:
-        """Hedef duraktaki otobüsler içinden checkpoint mesafesine uyan ilk aracı seçer."""
+    def _match_target_bus(self, min_eta_to_target: int, cp_id: Optional[str] = None) -> Optional[dict]:
+        """Hedef duraktaki otobüsler içinden checkpoint mesafesine uyan ve bu duraktan henüz bildirilmemiş ilk aracı seçer."""
         for bus in self.current_target_buses:
+            if cp_id and f"{cp_id}:bus_{bus['num']}" in self.sent_events:
+                continue
             if bus["min"] >= min_eta_to_target:
                 return bus
         return None
@@ -770,17 +772,27 @@ class WebAlertTracker:
         """Tek bir durak kontrol noktasında (<= 1 dk veya <= 4 dk -> silindi) bildirim üretir."""
         self._reset_if_new_day(now)
         cp_id = cp["id"]
-        if not data_valid or not self._can_send(cp_id, now):
+        if not data_valid:
             return None
         if self.cooldown_min == 0 and "passed" in self.sent_events:
             return None
 
         min_req = int(cp.get("min_eta_to_target", 0))
-        matched_bus = self._match_target_bus(min_req) if min_req > 0 else (self.current_target_buses[0] if self.current_target_buses else None)
+        matched_bus = (
+            self._match_target_bus(min_req, cp_id=cp_id)
+            if min_req > 0
+            else (self.current_target_buses[0] if self.current_target_buses else None)
+        )
+        # Mesafe şartı olan durakta uygun/bildirilmemiş otobüs kalmadıysa etiketsiz mükerrer bildirim atma
+        if min_req > 0 and matched_bus is None:
+            return None
         bus_tag = self._format_bus_tag(display_route, matched_bus)
         event_key = f"{cp_id}:bus_{matched_bus['num']}" if matched_bus else cp_id
-        # Aynı otobüs aynı duraktan asla 2. kez bildirim atamaz
-        if matched_bus and event_key in self.sent_events:
+        # Aynı otobüs aynı duraktan asla 2. kez bildirim atamaz; farklı otobüs ise cooldown'a takılmaz
+        if matched_bus:
+            if event_key in self.sent_events:
+                return None
+        elif not self._can_send(cp_id, now):
             return None
         eta_word = cp.get("eta_word", "dk")
         eta_suffix = f" ({target_stop_name}'e ~{matched_bus['min']} {eta_word})" if matched_bus and matched_bus["min"] < 999 else ""
@@ -1124,6 +1136,26 @@ def run_self_test() -> int:
     )
     dup_3 = wt_29.check_checkpoint(cp_ek10_29, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:41) 1 dk"}], "LÖSEV", 16, t_3b, True, display_route="19EK")
     assert dup_3 is None, "Aynı otobüs aynı duraktan 2. kez bildirim atmamalıydı!"
+
+    # Yapışık çift otobüs senaryosu: 1. otobüs 50. durakta bildirildikten sonra 2 dk arkasındaki 2. otobüs atlanmamalı!
+    wt_pair = WebAlertTracker(badge="🟦", stop_order=55, cooldown_min=3)
+    cp_ek5 = KNOWN_STOPS["205712"]["checkpoints"][1]
+    tp = datetime(2026, 12, 30, 7, 18)
+    wt_pair.collect_alerts(
+        [
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:22) 4 dk"},
+            {"hat_kodu": "19EK", "info": "YENİDOĞAN PERONLAR (07:25) 7 dk"},
+        ],
+        "LÖSEV",
+        tp,
+        True,
+        display_route="19EK",
+        emit_eta_alerts=False,
+    )
+    pair_1 = wt_pair.check_checkpoint(cp_ek5, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:22) 1 dk"}], "LÖSEV", 4, tp, True, display_route="19EK")
+    assert pair_1 and "1. otobüs" in pair_1
+    pair_2 = wt_pair.check_checkpoint(cp_ek5, [{"hat_kodu": "19EK", "info": "UZUNÇAYIR (07:25) 1 dk"}], "LÖSEV", 4, tp + timedelta(seconds=25), True, display_route="19EK")
+    assert pair_2 and "2. otobüs" in pair_2, f"Yapışık 2. otobüs atlandı! dönen: {pair_2}"
 
     # 19EK (LÖSEV, 205712) — 28 Aralık 07:27:15 -> 07:27:30 gerçek senaryo testi!
     wt_ek = WebAlertTracker(badge="🟦", stop_order=55, cooldown_min=3)
