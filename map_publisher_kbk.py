@@ -388,8 +388,9 @@ def start_http_server(state: LiveMapState, host: str, port: int) -> ThreadingHTT
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="KBK (226391) Canlı Harita Sunucusu ve Gist Yayınlayıcısı")
-    parser.add_argument("--interval", type=int, default=10, help="GetFiloAracKonum_json aralığı (sn, min 8)")
-    parser.add_argument("--route-refresh", type=int, default=300, help="GetHatOtoKonum_json eşleşme yenileme (sn)")
+    parser.add_argument("--interval", type=int, default=60, help="GetFiloAracKonum_json aralığı (sn, varsayılan 60)")
+    parser.add_argument("--route-refresh", type=int, default=600, help="GetHatOtoKonum_json eşleşme yenileme (sn, varsayılan 600)")
+    parser.add_argument("--sync-second", type=int, default=4, help="Her dakikanın hangi saniyesinde filo verisi çekilsin (0-59; -1 kapalı)")
     parser.add_argument("--port", type=int, default=8080, help="Yerel web sunucu portu")
     parser.add_argument("--host", default="127.0.0.1", help="Dinlenecek adres")
     parser.add_argument("--duration-min", type=int, default=0, help="0 ise sürekli çalışır; >0 ise belirtilen dk sonunda çıkar")
@@ -431,7 +432,15 @@ def main() -> int:
         if end_time and time.monotonic() >= end_time:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Süre tamamlandı; temiz çıkış.")
             return 0
-        time.sleep(state.fleet_interval)
+        if args.sync_second >= 0 and state.fleet_interval >= 55:
+            # İETT GPS verisi her dakikanın :50-:59 saniyelerinde tazelenir; bir sonraki :04'e hizala
+            now_s = datetime.now().second + datetime.now().microsecond / 1_000_000.0
+            sleep_s = (args.sync_second - now_s) % 60.0
+            if sleep_s < 10.0:
+                sleep_s += 60.0
+            time.sleep(sleep_s)
+        else:
+            time.sleep(state.fleet_interval)
 
 
 if __name__ == "__main__":

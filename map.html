@@ -143,8 +143,11 @@
   // Yerelde /api/live.json, GitHub Pages'te ?data=<gist_raw_url> ile çalışır
   const DATA_URL = params.get("data") || (location.hostname.endsWith("github.io") ? "" : "/api/live.json");
   const KBK_POS = [40.978988, 29.113780];
+  // Sol: KBK/Acıbadem Üni. civarı, Sağ kenar: İçerenköy Metro (226431)
+  const CORRIDOR_BOUNDS = [[40.9770, 29.1112], [40.9808, 29.1272]];
 
-  const map = L.map("map", { zoomControl: true }).setView([40.9792, 29.1185], 15);
+  const map = L.map("map", { zoomControl: true });
+  map.fitBounds(CORRIDOR_BOUNDS, { padding: [12, 16] });
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: "© OpenStreetMap",
@@ -168,7 +171,7 @@
     document.getElementById("btnApproaching").classList.remove("active");
     if (lastData) render(lastData);
   };
-  document.getElementById("btnCenter").onclick = () => map.setView([40.9792, 29.1185], 15);
+  document.getElementById("btnCenter").onclick = () => map.fitBounds(CORRIDOR_BOUNDS, { padding: [12, 16] });
 
   function drawStops(stops) {
     if (stopsDrawn || !stops?.length) return;
@@ -283,7 +286,7 @@
   }
 
   poll();
-  setInterval(poll, 10000);
+  setInterval(poll, 15000);
 </script>
 </body>
 </html>
