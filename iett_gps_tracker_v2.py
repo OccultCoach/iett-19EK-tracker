@@ -78,7 +78,7 @@ def load_telegram_config(config_path: Path = DEFAULT_CONFIG_PATH) -> tuple[str, 
     chat_raw = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     if (not token or not chat_raw) and config_path.exists():
-        data = json.loads(config_path.read_text(encoding="utf-8"))
+        data = json.loads(config_path.read_text(encoding="utf-8-sig"))
         token = token or str(data.get("TELEGRAM_BOT_TOKEN", "")).strip()
         chat_raw = chat_raw or str(data.get("TELEGRAM_CHAT_ID", "")).strip()
 

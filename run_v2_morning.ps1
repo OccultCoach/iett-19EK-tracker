@@ -153,7 +153,12 @@ $env:PYTHONUNBUFFERED = "1"
     --interval 12 2>&1 | ForEach-Object {
         Write-Log $_
     }
-Write-Log "V2 takip tamamlandi (exit=$LASTEXITCODE)."
+$V2Exit = $LASTEXITCODE
+Write-Log "V2 takip tamamlandi (exit=$V2Exit)."
+if ($V2Exit -ne 0 -and $GhToken -and $GhToken.Length -ge 20) {
+    Write-Log "UYARI: V2 hata ile kapandi (exit=$V2Exit). V1 yedeginin devreye girmesi icin V2_ACTIVE_DATE sifirlaniyor."
+    $null = Set-GitHubV2ActiveDate -Token $GhToken -DateValue "2000-01-01"
+}
 
 if ($NoHibernate) {
     Write-Log "NoHibernate secili; uyutma atlandi."
