@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>KBK (226391) Canlı Otobüs Haritası</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --ok: #2ea043;
+      --warn: #d29922;
+      --err: #f85149;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    #app { display: flex; flex-direction: column; height: 100%; }
+    header {
+      padding: 8px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      z-index: 1000;
+    }
+    .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+    .dot.live { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot.backoff { background: var(--warn); }
+    .dot.error { background: var(--err); }
+    .meta { font-size: 11px; color: var(--muted); }
+    .controls { display: flex; gap: 6px; }
+    button {
+      background: #21262d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.active { background: #238636; border-color: #2ea043; font-weight: 600; }
+    #map { flex: 1; min-height: 50%; }
+    #banner {
+      display: none;
+      background: #6e1c1c;
+      color: #ffdcd7;
+      font-size: 12px;
+      padding: 6px 12px;
+      text-align: center;
+      border-bottom: 1px solid #f85149;
+    }
+    #sheet {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 12px;
+      max-height: 29%;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sheet-title { font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; letter-spacing: 0.4px; }
+    .bus-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 5px;
+      background: #0d1117;
+      cursor: pointer;
+    }
+    .badge {
+      display: inline-block;
+      min-width: 44px;
+      text-align: center;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 11px;
+      color: #fff;
+      margin-right: 6px;
+    }
+    .bus-pin {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      color: #fff;
+      font-weight: 800;
+      font-size: 11px;
+      border: 2px solid #fff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+      white-space: nowrap;
+      transform: translate(-50%, -50%);
+    }
+    .leaflet-marker-icon.smooth {
+      transition: transform 0.9s linear;
+    }
+    .eta-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+    .chip { background: #21262d; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div>
+      <div class="title"><span id="statusDot" class="dot"></span>Küçükbakkalköy (226391)</div>
+      <div id="metaText" class="meta">Yükleniyor...</div>
+    </div>
+    <div class="controls">
+      <button id="btnApproaching" class="active">Yaklaşanlar</button>
+      <button id="btnAll">Tüm 4 Hat</button>
+      <button id="btnCenter">Odak</button>
+    </div>
+  </header>
+  <div id="banner"></div>
+  <div id="map"></div>
+  <div id="sheet">
+    <div class="sheet-title">KBK (226391) Yaklaşan Araçlar & Durak Süresi</div>
+    <div id="etaChips" class="eta-chips"></div>
+    <div id="busList"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const ROUTE_COLORS = {
+    "19T": "#1f6feb",
+    "14A": "#d29922",
+    "320A": "#a371f7",
+    "11T": "#2ea043",
+  };
+  const params = new URLSearchParams(location.search);
+  // Yerelde /api/live.json, GitHub Pages'te ?data=<gist_raw_url> ile çalışır
+  const DATA_URL = params.get("data") || (location.hostname.endsWith("github.io") ? "" : "/api/live.json");
+  const KBK_POS = [40.978988, 29.113780];
+
+  const map = L.map("map", { zoomControl: true }).setView([40.9792, 29.1185], 15);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "© OpenStreetMap",
+  }).addTo(map);
+
+  const stopLayer = L.layerGroup().addTo(map);
+  const markers = new Map();
+  let showAll = false;
+  let stopsDrawn = false;
+  let lastData = null;
+
+  document.getElementById("btnApproaching").onclick = () => {
+    showAll = false;
+    document.getElementById("btnApproaching").classList.add("active");
+    document.getElementById("btnAll").classList.remove("active");
+    if (lastData) render(lastData);
+  };
+  document.getElementById("btnAll").onclick = () => {
+    showAll = true;
+    document.getElementById("btnAll").classList.add("active");
+    document.getElementById("btnApproaching").classList.remove("active");
+    if (lastData) render(lastData);
+  };
+  document.getElementById("btnCenter").onclick = () => map.setView([40.9792, 29.1185], 15);
+
+  function drawStops(stops) {
+    if (stopsDrawn || !stops?.length) return;
+    stopsDrawn = true;
+    const corridor = stops.filter(s => s.role !== "end").map(s => [s.lat, s.lon]);
+    L.polyline(corridor, { color: "#2ea043", weight: 4, opacity: 0.7 }).addTo(stopLayer);
+    for (const s of stops) {
+      const isTarget = s.role === "target";
+      const color = isTarget ? "#2ea043" : (s.role === "cp4" || s.role === "cp2" ? "#f0883e" : "#8b949e");
+      L.circleMarker([s.lat, s.lon], {
+        radius: isTarget ? 10 : (s.role === "cp4" || s.role === "cp2" ? 7 : 5),
+        color: "#fff",
+        weight: isTarget ? 3 : 2,
+        fillColor: color,
+        fillOpacity: 0.95,
+      }).bindPopup(`<b>${s.name}</b><br>Kod: ${s.code}`).addTo(stopLayer);
+    }
+  }
+
+  function render(data) {
+    lastData = data;
+    drawStops(data.stops);
+
+    const dot = document.getElementById("statusDot");
+    const banner = document.getElementById("banner");
+    dot.className = "dot " + (data.status === "live" ? "live" : (data.status === "backoff" ? "backoff" : "error"));
+
+    const upd = data.updated_at ? new Date(data.updated_at) : null;
+    const ageSec = upd ? Math.max(0, Math.round((Date.now() - upd.getTime()) / 1000)) : 999;
+    const tStr = data.updated_at ? data.updated_at.slice(11, 19) : "--:--:--";
+    document.getElementById("metaText").textContent =
+      `Son: ${tStr} (${ageSec} sn önce) • SOAP(10dk): ${data.soap_req_last_10m ?? 0}/100 • Yenileme: ${data.fleet_interval_sec ?? 10}s`;
+
+    if (data.status !== "live" || ageSec > 90) {
+      banner.style.display = "block";
+      banner.textContent = data.error || `CANLI DEĞİL — Son veri ${ageSec} sn önce alındı.`;
+    } else {
+      banner.style.display = "none";
+    }
+
+    const etaEl = document.getElementById("etaChips");
+    etaEl.innerHTML = (data.etas || []).slice(0, 6).map(e =>
+      `<span class="chip"><b style="color:${ROUTE_COLORS[e.route.split('-')[0]] || '#fff'}">${e.route}</b> ${e.eta_min ?? '?'} dk ${e.clock ? '('+e.clock+')' : ''}</span>`
+    ).join("") || `<span class="chip">Durak ETA verisi bekleniyor</span>`;
+
+    const visible = (data.buses || []).filter(b => showAll || b.approaching);
+    const keep = new Set();
+
+    for (const b of visible) {
+      const id = `${b.route}_${b.kapino}`;
+      keep.add(id);
+      const color = ROUTE_COLORS[b.route] || "#58a6ff";
+      const htmlIcon = L.divIcon({
+        className: "smooth",
+        html: `<div class="bus-pin" style="background:${color}">${b.route}</div>`,
+        iconSize: [0, 0],
+      });
+      const popup = `<b>${b.route} • ${b.kapino}</b><br>`
+        + `Yön: ${b.direction || "-"}<br>`
+        + `Hız: ${b.speed_kmh ?? "?"} km/s<br>`
+        + `Plaka: ${b.plate || "-"}<br>`
+        + `KBK'ya kuş uçuşu: ${b.dist_kbk_km} km<br>`
+        + `Sinyal: ${b.signal_clock || "-"}`;
+      if (markers.has(id)) {
+        const m = markers.get(id);
+        m.setLatLng([b.lat, b.lon]);
+        m.setPopupContent(popup);
+      } else {
+        markers.set(id, L.marker([b.lat, b.lon], { icon: htmlIcon }).bindPopup(popup).addTo(map));
+      }
+    }
+    for (const [id, m] of markers.entries()) {
+      if (!keep.has(id)) {
+        map.removeLayer(m);
+        markers.delete(id);
+      }
+    }
+
+    const listEl = document.getElementById("busList");
+    if (!visible.length) {
+      listEl.innerHTML = `<div style="color:var(--muted)">Şu an gösterilecek araç yok.</div>`;
+    } else {
+      listEl.innerHTML = visible.slice(0, 12).map(b => `
+        <div class="bus-row" onclick="focusBus(${b.lat}, ${b.lon}, '${b.route}_${b.kapino}')">
+          <div><span class="badge" style="background:${ROUTE_COLORS[b.route] || '#58a6ff'}">${b.route}</span><b>${b.kapino}</b> <span style="color:var(--muted)">${b.speed_kmh ?? '?'} km/s</span></div>
+          <div><b>${b.dist_kbk_km.toFixed(2)} km</b> <span style="color:var(--muted)">${b.signal_clock || ''}</span></div>
+        </div>
+      `).join("");
+    }
+  }
+
+  window.focusBus = (lat, lon, id) => {
+    map.setView([lat, lon], 16);
+    if (markers.has(id)) markers.get(id).openPopup();
+  };
+
+  async function poll() {
+    if (!DATA_URL) {
+      document.getElementById("banner").style.display = "block";
+      document.getElementById("banner").textContent = "Veri kaynağı tanımlı değil (?data=GIST_RAW_URL).";
+      return;
+    }
+    try {
+      const r = await fetch(DATA_URL + (DATA_URL.includes("?") ? "&" : "?") + "_=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      render(await r.json());
+    } catch (err) {
+      document.getElementById("statusDot").className = "dot error";
+      document.getElementById("banner").style.display = "block";
+      document.getElementById("banner").textContent = "Veri alınamadı: " + err.message;
+    }
+  }
+
+  poll();
+  setInterval(poll, 10000);
+</script>
+</body>
+</html>
