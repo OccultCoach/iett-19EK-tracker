@@ -174,18 +174,26 @@ if ($GhToken -and $GhToken.Length -ge 20) {
     Write-Log "UYARI: GITHUB_VARIABLES_TOKEN bos. V2 yine de calistirilacak."
 }
 
-Write-Log "V2 canli GPS takibi baslatiliyor (07:10-07:50)..."
+Write-Log "V2 canli GPS takipleri baslatiliyor (07:10-07:50): 19EK (LOSEV) + Kucukbakkalkoy (226391)..."
 $env:PYTHONUNBUFFERED = "1"
-& $PythonExe -u (Join-Path $ProjectDir "iett_gps_tracker_v2.py") `
-    --window 07:10-07:50 `
-    --weekdays-only `
-    --health-alert-at 07:20,07:30 `
-    --notify-telegram `
-    --interval 12 2>&1 | ForEach-Object {
-        Write-Log $_
-    }
-$V2Exit = $LASTEXITCODE
-Write-Log "V2 takip tamamlandi (exit=$V2Exit)."
+$Log19ekOut = Join-Path $LogDir "v2_19ek_${Today}.log"
+$Log19ekErr = Join-Path $LogDir "v2_19ek_${Today}.err.log"
+$LogKbkOut  = Join-Path $LogDir "v2_kbk_${Today}.log"
+$LogKbkErr  = Join-Path $LogDir "v2_kbk_${Today}.err.log"
+
+$p1 = Start-Process -FilePath $PythonExe -NoNewWindow -PassThru `
+    -ArgumentList @("-u", "`"$(Join-Path $ProjectDir 'iett_gps_tracker_v2.py')`"", "--window", "07:10-07:50", "--weekdays-only", "--health-alert-at", "07:20,07:30", "--notify-telegram", "--interval", "12") `
+    -WorkingDirectory $ProjectDir -RedirectStandardOutput $Log19ekOut -RedirectStandardError $Log19ekErr
+
+$p2 = Start-Process -FilePath $PythonExe -NoNewWindow -PassThru `
+    -ArgumentList @("-u", "`"$(Join-Path $ProjectDir 'iett_kucukbakkalkoy_v2.py')`"", "--window", "07:10-07:50", "--weekdays-only", "--health-alert-at", "07:20,07:30", "--notify-telegram", "--interval", "12") `
+    -WorkingDirectory $ProjectDir -RedirectStandardOutput $LogKbkOut -RedirectStandardError $LogKbkErr
+
+Wait-Process -Id $p1.Id, $p2.Id -ErrorAction SilentlyContinue
+$V2Exit1 = $p1.ExitCode
+$V2Exit2 = $p2.ExitCode
+Write-Log "19EK (LOSEV) V2 tamamlandi (exit=$V2Exit1) | Kucukbakkalkoy (226391) V2 tamamlandi (exit=$V2Exit2)."
+$V2Exit = if ($V2Exit1 -ne 0 -or $V2Exit2 -ne 0) { 1 } else { 0 }
 if ($V2Exit -ne 0 -and $GhToken -and $GhToken.Length -ge 20) {
     Write-Log "UYARI: V2 hata ile kapandi (exit=$V2Exit). V2_ACTIVE_DATE sifirlaniyor..."
     $null = Set-GitHubV2ActiveDate -Token $GhToken -DateValue "2000-01-01"
