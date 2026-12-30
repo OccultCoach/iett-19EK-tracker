@@ -82,6 +82,27 @@ function Set-GitHubV2ActiveDate {
     }
 }
 
+function Start-GitHubV1Fallback {
+    param([string]$Token)
+    $headers = @{
+        "Authorization" = "Bearer $Token"
+        "Accept" = "application/vnd.github+json"
+        "X-GitHub-Api-Version" = "2022-11-28"
+        "Content-Type" = "application/json"
+        "User-Agent" = "iett-v2-morning"
+    }
+    $body = '{"ref":"main","inputs":{"mode":"track"}}'
+    try {
+        Invoke-RestMethod -Method POST `
+            -Uri "https://api.github.com/repos/OccultCoach/iett-19EK-tracker/actions/workflows/iett_19ek.yml/dispatches" `
+            -Headers $headers -Body $body -TimeoutSec 15 | Out-Null
+        return $true
+    } catch {
+        Write-Log "HATA: GitHub V1 fallback tetiklenemedi: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 $PythonExe = "C:\Users\BABA\AppData\Local\Microsoft\WindowsApps\python.exe"
 if (-not (Test-Path $PythonExe)) {
     $cmd = Get-Command python -ErrorAction SilentlyContinue
@@ -127,9 +148,19 @@ if (-not $SoapReady) {
 }
 
 if ($DryRun) {
-    Write-Log "DRY-RUN: SOAP OK alindi, V2_ACTIVE_DATE ve uzun takip atlandi."
+    Write-Log "DRY-RUN: SOAP OK alindi, Telegram config on kontrolu yapiliyor..."
+    $cfgCheck = & $PythonExe -c "import sys; sys.path.insert(0, r'$ProjectDir'); import iett_gps_tracker_v2 as v2; t, c = v2.load_telegram_config(); assert t and c, 'Telegram ayari eksik'; print('CONFIG OK')" 2>&1
+    Write-Log ("DRY-RUN Config: " + ($cfgCheck -join " ") + " (exit=$LASTEXITCODE)")
+    exit $LASTEXITCODE
+}
+
+# V2_ACTIVE_DATE isaretlenmeden ONCE Telegram/config dosyasini Python ile dogrula
+$cfgOut = & $PythonExe -c "import sys; sys.path.insert(0, r'$ProjectDir'); import iett_gps_tracker_v2 as v2; t, c = v2.load_telegram_config(); assert t and c, 'Telegram ayari eksik'; print('CONFIG OK')" 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Log ("HATA: Python config dogrulamasi basarisiz: " + ($cfgOut -join " ") + " -> V2_ACTIVE_DATE guncellenmedi, V1 devreye girecek.")
     exit 0
 }
+Write-Log "Python Telegram config on kontrolu basarili."
 
 if ($GhToken -and $GhToken.Length -ge 20) {
     $Marked = Set-GitHubV2ActiveDate -Token $GhToken -DateValue $Today
@@ -156,8 +187,18 @@ $env:PYTHONUNBUFFERED = "1"
 $V2Exit = $LASTEXITCODE
 Write-Log "V2 takip tamamlandi (exit=$V2Exit)."
 if ($V2Exit -ne 0 -and $GhToken -and $GhToken.Length -ge 20) {
-    Write-Log "UYARI: V2 hata ile kapandi (exit=$V2Exit). V1 yedeginin devreye girmesi icin V2_ACTIVE_DATE sifirlaniyor."
+    Write-Log "UYARI: V2 hata ile kapandi (exit=$V2Exit). V2_ACTIVE_DATE sifirlaniyor..."
     $null = Set-GitHubV2ActiveDate -Token $GhToken -DateValue "2000-01-01"
+    $NowTod = (Get-Date).TimeOfDay
+    if ($NowTod -ge [TimeSpan]::FromHours(7).Add([TimeSpan]::FromMinutes(9)) -and $NowTod -lt [TimeSpan]::FromHours(7).Add([TimeSpan]::FromMinutes(50))) {
+        Write-Log "07:09-07:50 araliginda oldugumuz icin GitHub V1 hemen tetikleniyor..."
+        $Triggered = Start-GitHubV1Fallback -Token $GhToken
+        if ($Triggered) {
+            Write-Log "GitHub V1 fallback basariyla tetiklendi."
+        }
+    } else {
+        Write-Log "V2_ACTIVE_DATE sifirlandi; cron-job.org 07:10'da V1'i otomatik devreye alacak."
+    }
 }
 
 if ($NoHibernate) {
