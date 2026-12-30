@@ -140,8 +140,9 @@
     "11T": "#2ea043",
   };
   const params = new URLSearchParams(location.search);
-  // Yerelde /api/live.json, GitHub Pages'te ?data=<gist_raw_url> ile çalışır
-  const DATA_URL = params.get("data") || (location.hostname.endsWith("github.io") ? "" : "/api/live.json");
+  // Yerelde /api/live.json, GitHub Pages'te doğrudan Gist canlı verisi (yalnızca kamuya açık İETT konumları)
+  const DEFAULT_GIST_RAW = "https://gist.githubusercontent.com/OccultCoach/f7e0173089808817bab5e73f702e0976/raw/live_kbk.json";
+  const DATA_URL = params.get("data") || (location.hostname.endsWith("github.io") ? DEFAULT_GIST_RAW : "/api/live.json");
   const KBK_POS = [40.978988, 29.113780];
   // Sol: KBK/Acıbadem Üni. civarı, Sağ kenar: İçerenköy Metro (226431)
   const CORRIDOR_BOUNDS = [[40.9770, 29.1112], [40.9808, 29.1272]];
