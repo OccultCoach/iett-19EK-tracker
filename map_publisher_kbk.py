@@ -176,6 +176,8 @@ class LiveMapState:
         self.last_route_refresh = 0.0
         self.last_eta_refresh = 0.0
         self.backoff_until = 0.0
+        self.error_streak = 0
+        self.last_good_mono = 0.0
         self.last_error = ""
         self.etas: list[dict] = []
         self.snapshot: dict = {
@@ -202,12 +204,28 @@ class LiveMapState:
             self.soap_timestamps.popleft()
         return len(self.soap_timestamps)
 
+    def _trigger_backoff(self, err_msg: str) -> int:
+        """İlk hatada isteği anında kesip kademeli soğuma (30 -> 60 -> 120 -> 300 sn) uygular."""
+        self.error_streak += 1
+        delays = (30, 60, 120, 300)
+        delay = delays[min(self.error_streak - 1, len(delays) - 1)]
+        self.backoff_until = time.monotonic() + delay
+        self.last_error = err_msg
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] [BACKOFF {delay}s | seri={self.error_streak}] {err_msg}", file=sys.stderr)
+        return delay
+
+    def _clear_backoff(self) -> None:
+        self.error_streak = 0
+        self.backoff_until = 0.0
+        self.last_good_mono = time.monotonic()
+        self.last_error = ""
+
     def refresh_route_map(self) -> bool:
         new_map: dict[str, dict] = {}
         ok_any = False
         for rc in ROUTES:
             if time.monotonic() < self.backoff_until:
-                break
+                return False
             try:
                 self._record_soap()
                 rows = fetch_route_locations(rc, timeout=15)
@@ -228,16 +246,14 @@ class LiveMapState:
                         "ts": str(b.get("son_konum_zamani", "")).strip(),
                     }
             except Exception as exc:
-                msg = str(exc)
-                self.last_error = f"{rc}: {msg}"
-                print(f"[{datetime.now().strftime('%H:%M:%S')}] [ROUTE MAP HATA] {self.last_error}", file=sys.stderr)
-                if "Policy Falsified" in msg:
-                    self.backoff_until = time.monotonic() + 60
-                    return False
-            time.sleep(0.35)
+                # Hangi hata olursa olsun kalan hatlara istek atmayı ANINDA kes!
+                self._trigger_backoff(f"{rc}: {exc}")
+                return False
+            time.sleep(0.5)
         if ok_any:
             self.kapino_map = new_map
             self.last_route_refresh = time.monotonic()
+            self._clear_backoff()
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Hat-kapino eşleşmesi güncellendi: {len(new_map)} araç ({self._count_soap_10m()}/10dk SOAP)")
         return ok_any
 
@@ -251,14 +267,18 @@ class LiveMapState:
 
         if now_m < self.backoff_until:
             wait_s = int(self.backoff_until - now_m)
+            # Son geçerli veriyi 300 sn boyunca stale olarak koru (sonra temizle)
+            buses_cached = self.snapshot.get("buses", []) if (now_m - self.last_good_mono) <= 300 else []
             with self.lock:
                 self.snapshot = {
                     **self.snapshot,
                     "updated_at": now_dt.isoformat(timespec="seconds"),
                     "status": "backoff",
-                    "error": f"Rate-limit soğuma ({wait_s} sn kaldı): {self.last_error}",
+                    "stale": True,
+                    "error": f"İstek durduruldu — soğuma ({wait_s} sn kaldı): {self.last_error}",
                     "soap_req_last_10m": self._count_soap_10m(),
                     "etas": self.etas,
+                    "buses": buses_cached,
                 }
                 return self.snapshot
 
@@ -311,18 +331,12 @@ class LiveMapState:
                     "approaching": approaching,
                 })
             buses_out.sort(key=lambda b: (not b["approaching"], b["dist_kbk_km"]))
-            self.last_error = ""
+            self._clear_backoff()
         except Exception as exc:
-            msg = str(exc)
-            self.last_error = msg
-            err = msg
-            status = "error"
-            if "Policy Falsified" in msg:
-                self.backoff_until = time.monotonic() + 60
-                status = "backoff"
-                err = f"Policy Falsified — 60 sn bekleniyor"
-            print(f"[{now_dt.strftime('%H:%M:%S')}] [FLEET HATA] {msg}", file=sys.stderr)
-            buses_out = self.snapshot.get("buses", [])
+            delay = self._trigger_backoff(str(exc))
+            err = f"İstek durduruldu — {delay} sn soğuma: {exc}"
+            status = "backoff"
+            buses_out = self.snapshot.get("buses", []) if (time.monotonic() - self.last_good_mono) <= 300 else []
 
         with self.lock:
             self.snapshot = {
