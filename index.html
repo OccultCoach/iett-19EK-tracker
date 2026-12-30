@@ -153,11 +153,11 @@
   const DEFAULT_GIST_RAW = "https://gist.githubusercontent.com/OccultCoach/f7e0173089808817bab5e73f702e0976/raw/live_kbk.json";
   const DATA_URL = params.get("data") || (location.hostname.endsWith("github.io") ? DEFAULT_GIST_RAW : "/api/live.json");
   const KBK_POS = [40.978988, 29.113780];
-  // Sol: KBK/Acıbadem Üni. civarı, Sağ kenar: İçerenköy Metro (226431)
-  const CORRIDOR_BOUNDS = [[40.9770, 29.1112], [40.9808, 29.1272]];
+  // Varsayılan kadraj: Sol Ataşehir Hal/Kozyatağı, Sağ İçerenköy Metro, Üst İlçe MEM (210231)
+  const CORRIDOR_BOUNDS = [[40.9758, 29.0990], [40.9860, 29.1305]];
 
   const map = L.map("map", { zoomControl: true });
-  map.fitBounds(CORRIDOR_BOUNDS, { padding: [12, 16] });
+  map.fitBounds(CORRIDOR_BOUNDS, { padding: [8, 8] });
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: "© OpenStreetMap",
@@ -180,7 +180,7 @@
   document.getElementById("btnKbk").onclick = () => setFilter("kbk", "btnKbk");
   document.getElementById("btnLosev").onclick = () => setFilter("losev", "btnLosev");
   document.getElementById("btnMem").onclick = () => setFilter("mem", "btnMem");
-  document.getElementById("btnCenter").onclick = () => map.fitBounds(CORRIDOR_BOUNDS, { padding: [12, 16] });
+  document.getElementById("btnCenter").onclick = () => map.fitBounds(CORRIDOR_BOUNDS, { padding: [8, 8] });
 
   function drawStops(stops) {
     if (stopsDrawn || !stops?.length) return;
