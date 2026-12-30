@@ -66,13 +66,13 @@ function Set-GitHubV2ActiveDate {
     $body = @{ name = "V2_ACTIVE_DATE"; value = $DateValue } | ConvertTo-Json
     try {
         Invoke-RestMethod -Method PATCH `
-            -Uri "https://api.github.com/repos/OccultCoach/iett-19EK-tracker/actions/variables/V2_ACTIVE_DATE" `
+            -Uri "https://api.github.com/repos/OccultCoach/iett-otobus-takip-haritasi/actions/variables/V2_ACTIVE_DATE" `
             -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null
         return $true
     } catch {
         try {
             Invoke-RestMethod -Method POST `
-                -Uri "https://api.github.com/repos/OccultCoach/iett-19EK-tracker/actions/variables" `
+                -Uri "https://api.github.com/repos/OccultCoach/iett-otobus-takip-haritasi/actions/variables" `
                 -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null
             return $true
         } catch {
@@ -94,7 +94,7 @@ function Start-GitHubV1Fallback {
     $body = '{"ref":"main","inputs":{"mode":"track"}}'
     try {
         Invoke-RestMethod -Method POST `
-            -Uri "https://api.github.com/repos/OccultCoach/iett-19EK-tracker/actions/workflows/iett_19ek.yml/dispatches" `
+            -Uri "https://api.github.com/repos/OccultCoach/iett-otobus-takip-haritasi/actions/workflows/iett_19ek.yml/dispatches" `
             -Headers $headers -Body $body -TimeoutSec 15 | Out-Null
         return $true
     } catch {

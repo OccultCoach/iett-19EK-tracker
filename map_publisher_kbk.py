@@ -37,7 +37,7 @@ from iett_kucukbakkalkoy_v2 import ROUTES, is_valid_uzuncayir_bus
 # ==================== SABİTLER ====================
 PROJECT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = PROJECT_DIR / "config.json"
-MAP_HTML_PATH = PROJECT_DIR / "map.html"
+MAP_HTML_PATH = PROJECT_DIR / "index.html"
 
 MAP_ROUTES = ("11T", "19T", "320A", "14A", "19EK")
 
