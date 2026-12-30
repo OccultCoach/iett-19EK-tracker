@@ -117,15 +117,17 @@
       <div id="metaText" class="meta">Yükleniyor...</div>
     </div>
     <div class="controls">
-      <button id="btnApproaching" class="active">Yaklaşanlar</button>
-      <button id="btnAll">Tüm 4 Hat</button>
+      <button id="btnAllTargets" class="active">Tümü</button>
+      <button id="btnKbk">KBK</button>
+      <button id="btnLosev">19EK</button>
+      <button id="btnMem">19T-1</button>
       <button id="btnCenter">Odak</button>
     </div>
   </header>
   <div id="banner"></div>
   <div id="map"></div>
   <div id="sheet">
-    <div class="sheet-title">KBK (226391) Yaklaşan Araçlar & Durak Süresi</div>
+    <div class="sheet-title">KBK (226391) • LÖSEV (19EK) • İlçe MEM (19T-1)</div>
     <div id="etaChips" class="eta-chips"></div>
     <div id="busList"></div>
   </div>
@@ -135,9 +137,16 @@
 <script>
   const ROUTE_COLORS = {
     "19T": "#1f6feb",
+    "19T-1": "#f0883e",
+    "19EK": "#388bfd",
     "14A": "#d29922",
     "320A": "#a371f7",
     "11T": "#2ea043",
+  };
+  const GROUP_LABELS = {
+    "kbk": "KBK",
+    "losev": "LÖSEV",
+    "mem": "MEM",
   };
   const params = new URLSearchParams(location.search);
   // Yerelde /api/live.json, GitHub Pages'te doğrudan Gist canlı verisi (yalnızca kamuya açık İETT konumları)
@@ -156,34 +165,37 @@
 
   const stopLayer = L.layerGroup().addTo(map);
   const markers = new Map();
-  let showAll = false;
+  let activeFilter = "all"; // "all" | "kbk" | "losev" | "mem"
   let stopsDrawn = false;
   let lastData = null;
 
-  document.getElementById("btnApproaching").onclick = () => {
-    showAll = false;
-    document.getElementById("btnApproaching").classList.add("active");
-    document.getElementById("btnAll").classList.remove("active");
+  function setFilter(f, btnId) {
+    activeFilter = f;
+    for (const id of ["btnAllTargets", "btnKbk", "btnLosev", "btnMem"]) {
+      document.getElementById(id).classList.toggle("active", id === btnId);
+    }
     if (lastData) render(lastData);
-  };
-  document.getElementById("btnAll").onclick = () => {
-    showAll = true;
-    document.getElementById("btnAll").classList.add("active");
-    document.getElementById("btnApproaching").classList.remove("active");
-    if (lastData) render(lastData);
-  };
+  }
+  document.getElementById("btnAllTargets").onclick = () => setFilter("all", "btnAllTargets");
+  document.getElementById("btnKbk").onclick = () => setFilter("kbk", "btnKbk");
+  document.getElementById("btnLosev").onclick = () => setFilter("losev", "btnLosev");
+  document.getElementById("btnMem").onclick = () => setFilter("mem", "btnMem");
   document.getElementById("btnCenter").onclick = () => map.fitBounds(CORRIDOR_BOUNDS, { padding: [12, 16] });
 
   function drawStops(stops) {
     if (stopsDrawn || !stops?.length) return;
     stopsDrawn = true;
-    const corridor = stops.filter(s => s.role !== "end").map(s => [s.lat, s.lon]);
+    const corridor = stops.filter(s => ["cp4", "mid", "cp2", "target", "past"].includes(s.role)).map(s => [s.lat, s.lon]);
     L.polyline(corridor, { color: "#2ea043", weight: 4, opacity: 0.7 }).addTo(stopLayer);
     for (const s of stops) {
-      const isTarget = s.role === "target";
-      const color = isTarget ? "#2ea043" : (s.role === "cp4" || s.role === "cp2" ? "#f0883e" : "#8b949e");
+      const isTarget = s.role === "target" || s.role === "target_losev" || s.role === "target_mem";
+      let color = "#8b949e";
+      if (s.role === "target") color = "#2ea043";
+      else if (s.role === "target_losev") color = "#388bfd";
+      else if (s.role === "target_mem") color = "#f0883e";
+      else if (s.role === "cp4" || s.role === "cp2" || s.role === "cp_mem") color = "#d29922";
       L.circleMarker([s.lat, s.lon], {
-        radius: isTarget ? 10 : (s.role === "cp4" || s.role === "cp2" ? 7 : 5),
+        radius: isTarget ? 10 : (s.role === "cp4" || s.role === "cp2" || s.role === "cp_mem" ? 7 : 5),
         color: "#fff",
         weight: isTarget ? 3 : 2,
         fillColor: color,
@@ -214,27 +226,36 @@
     }
 
     const etaEl = document.getElementById("etaChips");
-    etaEl.innerHTML = (data.etas || []).slice(0, 6).map(e =>
-      `<span class="chip"><b style="color:${ROUTE_COLORS[e.route.split('-')[0]] || '#fff'}">${e.route}</b> ${e.eta_min ?? '?'} dk ${e.clock ? '('+e.clock+')' : ''}</span>`
+    const ebg = data.etas_by_group || { kbk: data.etas || [] };
+    const etaItems = activeFilter === "all"
+      ? [...(ebg.kbk || []).slice(0, 4).map(e => ({ ...e, grp: "KBK" })), ...(ebg.losev || []).slice(0, 2).map(e => ({ ...e, grp: "LÖSEV" })), ...(ebg.mem || []).slice(0, 2).map(e => ({ ...e, grp: "MEM" }))]
+      : (ebg[activeFilter] || []).slice(0, 6).map(e => ({ ...e, grp: GROUP_LABELS[activeFilter] || "" }));
+    etaEl.innerHTML = etaItems.map(e =>
+      `<span class="chip"><b style="color:${ROUTE_COLORS[e.route] || ROUTE_COLORS[e.route.split('-')[0]] || '#fff'}">${e.route}</b> ${e.eta_min ?? '?'} dk ${e.grp ? '('+e.grp+')' : ''}</span>`
     ).join("") || `<span class="chip">Durak ETA verisi bekleniyor</span>`;
 
-    const visible = (data.buses || []).filter(b => showAll || b.approaching);
+    const visible = (data.buses || []).filter(b => {
+      const g = b.group || "kbk";
+      return activeFilter === "all" ? b.approaching : (g === activeFilter && b.approaching);
+    });
     const keep = new Set();
 
     for (const b of visible) {
       const id = `${b.route}_${b.kapino}`;
       keep.add(id);
       const color = ROUTE_COLORS[b.route] || "#58a6ff";
+      const distVal = (b.dist_target_km ?? b.dist_kbk_km ?? 0).toFixed(2);
       const htmlIcon = L.divIcon({
         className: "smooth",
         html: `<div class="bus-pin" style="background:${color}">${b.route}</div>`,
         iconSize: [0, 0],
       });
       const popup = `<b>${b.route} • ${b.kapino}</b><br>`
+        + `Durak: ${b.target_name || "KBK"}<br>`
         + `Yön: ${b.direction || "-"}<br>`
         + `Hız: ${b.speed_kmh ?? "?"} km/s<br>`
         + `Plaka: ${b.plate || "-"}<br>`
-        + `KBK'ya kuş uçuşu: ${b.dist_kbk_km} km<br>`
+        + `Hedefe kuş uçuşu: ${distVal} km<br>`
         + `Sinyal: ${b.signal_clock || "-"}`;
       if (markers.has(id)) {
         const m = markers.get(id);
@@ -255,12 +276,16 @@
     if (!visible.length) {
       listEl.innerHTML = `<div style="color:var(--muted)">Şu an gösterilecek araç yok.</div>`;
     } else {
-      listEl.innerHTML = visible.slice(0, 12).map(b => `
+      listEl.innerHTML = visible.slice(0, 14).map(b => {
+        const distVal = (b.dist_target_km ?? b.dist_kbk_km ?? 0).toFixed(2);
+        const grp = GROUP_LABELS[b.group || "kbk"] || "KBK";
+        return `
         <div class="bus-row" onclick="focusBus(${b.lat}, ${b.lon}, '${b.route}_${b.kapino}')">
-          <div><span class="badge" style="background:${ROUTE_COLORS[b.route] || '#58a6ff'}">${b.route}</span><b>${b.kapino}</b> <span style="color:var(--muted)">${b.speed_kmh ?? '?'} km/s</span></div>
-          <div><b>${b.dist_kbk_km.toFixed(2)} km</b> <span style="color:var(--muted)">${b.signal_clock || ''}</span></div>
+          <div><span class="badge" style="background:${ROUTE_COLORS[b.route] || '#58a6ff'}">${b.route}</span><b>${b.kapino}</b> <span style="color:var(--muted)">${grp} • ${b.speed_kmh ?? '?'} km/s</span></div>
+          <div><b>${distVal} km</b> <span style="color:var(--muted)">${b.signal_clock || ''}</span></div>
         </div>
-      `).join("");
+      `;
+      }).join("");
     }
   }
 

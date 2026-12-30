@@ -39,7 +39,14 @@ PROJECT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = PROJECT_DIR / "config.json"
 MAP_HTML_PATH = PROJECT_DIR / "map.html"
 
+MAP_ROUTES = ("11T", "19T", "320A", "14A", "19EK")
+
 TARGET_STOP = {"code": "226391", "name": "Küçükbakkalköy", "lat": 40.978988, "lon": 29.113780}
+TARGETS = {
+    "kbk": {"code": "226391", "name": "Küçükbakkalköy", "lat": 40.978988, "lon": 29.113780},
+    "losev": {"code": "205712", "name": "LÖSEV (19EK)", "lat": 40.988500, "lon": 29.109500},
+    "mem": {"code": "210231", "name": "Ataşehir İlçe MEM (19T-1)", "lat": 40.983079, "lon": 29.114609},
+}
 STOPS = [
     {"code": "226431", "name": "İçerenköy Metro", "lat": 40.979545, "lon": 29.126511, "role": "cp4"},
     {"code": "226421", "name": "100. Yıl CAL", "lat": 40.978756, "lon": 29.124818, "role": "mid"},
@@ -50,6 +57,9 @@ STOPS = [
     {"code": "226371", "name": "Karaman Çiftlik Yolu", "lat": 40.979503, "lon": 29.105478, "role": "past"},
     {"code": "226361", "name": "Ataşehir Hal", "lat": 40.977769, "lon": 29.103721, "role": "past"},
     {"code": "266891", "name": "Uzunçayır Metrobüs", "lat": 40.998730, "lon": 29.057791, "role": "end"},
+    {"code": "205712", "name": "LÖSEV (19EK)", "lat": 40.988500, "lon": 29.109500, "role": "target_losev"},
+    {"code": "210231", "name": "Ataşehir İlçe MEM (19T-1)", "lat": 40.983079, "lon": 29.114609, "role": "target_mem"},
+    {"code": "213861", "name": "Dilek Sabancı MTAL (19T-1)", "lat": 40.985614, "lon": 29.118629, "role": "cp_mem"},
 ]
 
 FLEET_ACTION = "GetFiloAracKonum_json"
@@ -106,12 +116,35 @@ def fetch_fleet_all(timeout: int = 18) -> list[dict]:
     raise RuntimeError("GetFiloAracKonum_jsonResult bulunamadı")
 
 
-def fetch_kbk_etas() -> list[dict]:
-    """iett.istanbul/GetStationInfo?dcode=226391 (0 SOAP kotası) üzerinden yaklaşan 4 hattın ETA'larını döner."""
+def classify_bus(route_code: str, bus: dict) -> Optional[tuple[str, str]]:
+    """(display_route, group) döner; geçersiz yön / 14A-2 ise None döner."""
+    rc = route_code.strip().upper()
+    gk = str(bus.get("guzergahkodu", "")).strip().upper()
+    yon = str(bus.get("yon", "")).strip().upper()
+
+    if rc == "19EK":
+        if gk.startswith("19EK_G_") or "UZUNÇAYIR" in yon or "UZUNCAYIR" in yon:
+            return ("19EK", "losev")
+        return None
+
+    if rc == "19T":
+        if not (gk.startswith("19T_G_") or "UZUNÇAYIR" in yon or "UZUNCAYIR" in yon):
+            return None
+        if "D4600" in gk or "D4604" in gk:
+            return ("19T-1", "mem")
+        return ("19T", "kbk")
+
+    if is_valid_uzuncayir_bus(rc, bus):
+        return (rc, "kbk")
+    return None
+
+
+def fetch_stop_etas(stop_code: str, route_regex: str) -> list[dict]:
+    """iett.istanbul/GetStationInfo (0 SOAP kotası) üzerinden verilen duraktaki yaklaşan ETA'ları döner."""
     try:
         r = requests.get(
             STATION_INFO_URL,
-            params={"dcode": TARGET_STOP["code"], "langid": 1, "_": int(time.time() * 1000)},
+            params={"dcode": stop_code, "langid": 1, "_": int(time.time() * 1000)},
             headers=HEADERS_WEB,
             timeout=10,
         )
@@ -124,7 +157,7 @@ def fetch_kbk_etas() -> list[dict]:
         out = []
         for block in items:
             plain = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", block))).strip()
-            m_route = re.match(r"^(11T|19T|320A|14A(?:-\d+)?)\b", plain, flags=re.I)
+            m_route = re.match(route_regex, plain, flags=re.I)
             if not m_route:
                 continue
             m_dk = re.search(r"(\d+)\s*dk", plain, flags=re.I)
@@ -133,12 +166,24 @@ def fetch_kbk_etas() -> list[dict]:
                 "route": m_route.group(1).upper(),
                 "eta_min": int(m_dk.group(1)) if m_dk else None,
                 "clock": m_clock.group(1) if m_clock else "",
-                "info": plain,
+                "stop": stop_code,
             })
         out.sort(key=lambda x: x["eta_min"] if x["eta_min"] is not None else 999)
         return out
     except Exception:
         return []
+
+
+def fetch_kbk_etas() -> list[dict]:
+    return fetch_stop_etas("226391", r"^(11T|19T|320A|14A(?:-\d+)?)\b")
+
+
+def fetch_all_etas() -> dict[str, list[dict]]:
+    return {
+        "kbk": fetch_stop_etas("226391", r"^(11T|19T|320A|14A(?:-\d+)?)\b"),
+        "losev": fetch_stop_etas("205712", r"^(19EK)\b"),
+        "mem": fetch_stop_etas("210231", r"^(19T(?:-\d+)?)\b"),
+    }
 
 
 def load_gist_config() -> tuple[str, str]:
@@ -180,6 +225,7 @@ class LiveMapState:
         self.last_good_mono = 0.0
         self.last_error = ""
         self.etas: list[dict] = []
+        self.etas_by_group: dict[str, list[dict]] = {"kbk": [], "losev": [], "mem": []}
         self.snapshot: dict = {
             "updated_at": "",
             "status": "starting",
@@ -187,8 +233,10 @@ class LiveMapState:
             "soap_req_last_10m": 0,
             "fleet_interval_sec": self.fleet_interval,
             "target": TARGET_STOP,
+            "targets": TARGETS,
             "stops": STOPS,
             "etas": [],
+            "etas_by_group": self.etas_by_group,
             "buses": [],
         }
 
@@ -223,7 +271,7 @@ class LiveMapState:
     def refresh_route_map(self) -> bool:
         new_map: dict[str, dict] = {}
         ok_any = False
-        for rc in ROUTES:
+        for rc in MAP_ROUTES:
             if time.monotonic() < self.backoff_until:
                 return False
             try:
@@ -231,13 +279,16 @@ class LiveMapState:
                 rows = fetch_route_locations(rc, timeout=15)
                 ok_any = True
                 for b in rows:
-                    if not is_valid_uzuncayir_bus(rc, b):
+                    cls = classify_bus(rc, b)
+                    if cls is None:
                         continue
+                    display_route, group = cls
                     kapino = str(b.get("kapino", "")).strip()
                     if not kapino:
                         continue
                     new_map[kapino] = {
-                        "route": rc,
+                        "route": display_route,
+                        "group": group,
                         "direction": str(b.get("yon", "")).strip(),
                         "guzergah": str(b.get("guzergahkodu", "")).strip(),
                         "near_stop": str(b.get("yakinDurakKodu", "")).strip(),
@@ -262,7 +313,8 @@ class LiveMapState:
         now_dt = datetime.now()
 
         if (now_m - self.last_eta_refresh) >= self.eta_interval:
-            self.etas = fetch_kbk_etas()
+            self.etas_by_group = fetch_all_etas()
+            self.etas = self.etas_by_group.get("kbk", [])
             self.last_eta_refresh = now_m
 
         if now_m < self.backoff_until:
@@ -278,6 +330,7 @@ class LiveMapState:
                     "error": f"İstek durduruldu — soğuma ({wait_s} sn kaldı): {self.last_error}",
                     "soap_req_last_10m": self._count_soap_10m(),
                     "etas": self.etas,
+                    "etas_by_group": self.etas_by_group,
                     "buses": buses_cached,
                 }
                 return self.snapshot
@@ -313,12 +366,17 @@ class LiveMapState:
                 speed = parse_float(f.get("Hiz")) if f else None
                 clock = str(f.get("Saat", "")).strip() if f else (meta["ts"].split(" ")[-1] if meta["ts"] else "")
                 plate = str(f.get("Plaka", "")).strip() if f else ""
-                dist_km = haversine_km(lat, lon, TARGET_STOP["lat"], TARGET_STOP["lon"])
-                # KBK'nın doğusundaysa (lon >= 29.113) veya koridor üzerinde yaklaşma bölgesindeyse "approaching"
-                approaching = lon >= (TARGET_STOP["lon"] - 0.002) and dist_km <= 8.0
+                group = meta.get("group", "kbk")
+                tgt = TARGETS.get(group, TARGET_STOP)
+                dist_km = haversine_km(lat, lon, tgt["lat"], tgt["lon"])
+                dist_kbk_km = haversine_km(lat, lon, TARGET_STOP["lat"], TARGET_STOP["lon"])
+                # Hedef durağın doğusundaysa (yaklaşıyorsa) ve 8 km içindeyse "approaching"
+                approaching = lon >= (tgt["lon"] - 0.002) and dist_km <= 8.0
                 buses_out.append({
                     "kapino": kapino,
                     "route": meta["route"],
+                    "group": group,
+                    "target_name": tgt["name"],
                     "direction": meta["direction"],
                     "guzergah": meta["guzergah"],
                     "near_stop": meta["near_stop"],
@@ -327,10 +385,11 @@ class LiveMapState:
                     "speed_kmh": int(speed) if speed is not None else None,
                     "plate": plate,
                     "signal_clock": clock,
-                    "dist_kbk_km": round(dist_km, 2),
+                    "dist_target_km": round(dist_km, 2),
+                    "dist_kbk_km": round(dist_kbk_km, 2),
                     "approaching": approaching,
                 })
-            buses_out.sort(key=lambda b: (not b["approaching"], b["dist_kbk_km"]))
+            buses_out.sort(key=lambda b: (not b["approaching"], b["dist_target_km"]))
             self._clear_backoff()
         except Exception as exc:
             delay = self._trigger_backoff(str(exc))
@@ -346,8 +405,10 @@ class LiveMapState:
                 "soap_req_last_10m": self._count_soap_10m(),
                 "fleet_interval_sec": self.fleet_interval,
                 "target": TARGET_STOP,
+                "targets": TARGETS,
                 "stops": STOPS,
                 "etas": self.etas,
+                "etas_by_group": self.etas_by_group,
                 "buses": buses_out,
             }
             return self.snapshot
