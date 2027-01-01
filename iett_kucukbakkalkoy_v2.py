@@ -27,6 +27,13 @@ from iett_gps_tracker_v2 import (
     send_telegram,
 )
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 # ==================== SABİTLER ====================
 TARGET_STOP_CODE = "226391"
 TARGET_STOP_SHORT_NAME = "Küçükbakkalköy"

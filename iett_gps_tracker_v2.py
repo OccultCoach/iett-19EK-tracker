@@ -23,6 +23,13 @@ from typing import Optional
 
 import requests
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 # ==================== SABİTLER ====================
 FLEET_URL = "https://api.ibb.gov.tr/iett/FiloDurum/SeferGerceklesme.asmx"
 SOAP_ACTION = "GetHatOtoKonum_json"
