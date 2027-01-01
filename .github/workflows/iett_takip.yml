@@ -1,4 +1,4 @@
-name: IETT 19EK Sabah Takip
+name: IETT Otobus Sabah Takip
 
 on:
   workflow_dispatch:

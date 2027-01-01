@@ -1,4 +1,4 @@
-name: IETT 19EK V2 SOAP Test
+name: IETT SOAP Test
 
 on:
   workflow_dispatch:

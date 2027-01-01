@@ -94,7 +94,7 @@ function Start-GitHubV1Fallback {
     $body = '{"ref":"main","inputs":{"mode":"track"}}'
     try {
         Invoke-RestMethod -Method POST `
-            -Uri "https://api.github.com/repos/OccultCoach/iett-otobus-takip-haritasi/actions/workflows/iett_19ek.yml/dispatches" `
+            -Uri "https://api.github.com/repos/OccultCoach/iett-otobus-takip-haritasi/actions/workflows/iett_takip.yml/dispatches" `
             -Headers $headers -Body $body -TimeoutSec 15 | Out-Null
         return $true
     } catch {
@@ -109,8 +109,13 @@ if (-not (Test-Path $PythonExe)) {
     if ($cmd) { $PythonExe = $cmd.Source }
 }
 
-Write-Log "=== IETT 19EK V2 Sabah Protokolu Basladi ($Today) ==="
+Write-Log "=== IETT Otobus Takip V2 Sabah Protokolu Basladi ($Today) ==="
 Write-Log "Python: $PythonExe"
+
+if (-not $DryRun -and (Get-Date).TimeOfDay -ge [TimeSpan]::FromHours(7).Add([TimeSpan]::FromMinutes(45))) {
+    Write-Log "Sabah takip penceresi (07:10-07:50) gecti; V2_ACTIVE_DATE isaretlenmeden temiz cikiliyor."
+    exit 0
+}
 
 $ConfigPath = Join-Path $ProjectDir "config.json"
 if (-not (Test-Path $ConfigPath)) {
@@ -179,7 +184,7 @@ $env:PYTHONUNBUFFERED = "1"
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
-& $PythonExe -u (Join-Path $ProjectDir "map_publisher_kbk.py") `
+& $PythonExe -u (Join-Path $ProjectDir "otobus_takip_v2.py") `
     --interval 60 `
     --route-refresh 600 `
     --sync-second 4 `
